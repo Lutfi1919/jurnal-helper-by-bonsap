@@ -3,8 +3,10 @@ const $ = (id) => document.getElementById(id);
 const toggle = $('toggleExtension');
 const btnMulai = $('btnMulai');
 const btnMulaiMingguan = $('btnMulaiMingguan');
+const btnCekJurnal = $('btnCekJurnal');
 const btnAutoLintasMinggu = $('btnAutoLintasMinggu');
 const btnSettings = $('btnSettings');
+const btnPopout = $('btnPopout');
 const btnStop = $('btnStop');
 const speedSelect = $('speedSelect');
 const autoNextWeekCheckbox = $('autoNextWeek');
@@ -56,10 +58,12 @@ function updateButtonVisibility(isActive, isAutoNext) {
 
   btnMulai.classList.toggle('hide', showAuto || running);
   btnMulaiMingguan.classList.toggle('hide', showAuto || running);
+  btnCekJurnal.classList.toggle('hide', running);
   btnAutoLintasMinggu.classList.toggle('hide', !showAuto || running);
 
   btnMulai.disabled = !isActive;
   btnMulaiMingguan.disabled = !isActive;
+  btnCekJurnal.disabled = !isActive;
   btnAutoLintasMinggu.disabled = !isActive;
   btnSettings.disabled = !isActive;
 
@@ -81,9 +85,22 @@ chrome.storage.local.get(['extensionActive', 'speedSetting', 'autoNextWeek'], (r
 
 checkCurrentSite();
 
+async function getTargetTab() {
+  const tabId = Number(new URLSearchParams(window.location.search).get('tabId'));
+  if (Number.isInteger(tabId) && tabId > 0) {
+    try {
+      return await chrome.tabs.get(tabId);
+    } catch (error) {
+      return null;
+    }
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab || null;
+}
+
 async function checkCurrentSite() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await getTargetTab();
     const onKejar = Boolean(tab && tab.url && tab.url.includes('app.kejar.id'));
     siteNote.classList.toggle('hide', onKejar);
   } catch (err) {
@@ -131,11 +148,26 @@ btnSettings.addEventListener('click', () => {
   document.body.style.transition = 'opacity .18s ease, transform .18s ease';
   document.body.style.opacity = '0';
   document.body.style.transform = 'scale(.98)';
-  setTimeout(() => { window.location.href = 'settings.html'; }, 160);
+  const search = window.location.search;
+  setTimeout(() => { window.location.href = `settings.html${search}`; }, 160);
+});
+
+btnPopout.addEventListener('click', async () => {
+  const tab = await getTargetTab();
+  const search = tab ? `?tabId=${tab.id}` : '';
+  chrome.windows.create({
+    url: chrome.runtime.getURL(`popup.html${search}`),
+    type: 'popup',
+    width: 360,
+    height: 700,
+    focused: true
+  }, () => {
+    if (chrome.runtime.lastError) showToast('Tidak dapat membuka jendela bebas.', 'error');
+  });
 });
 
 async function runAction(action, extra = {}) {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getTargetTab();
 
   if (!tab || !tab.url || !tab.url.includes('app.kejar.id')) {
     siteNote.classList.remove('hide');
@@ -159,13 +191,14 @@ async function runAction(action, extra = {}) {
 
 btnMulai.addEventListener('click', () => runAction('jalankan_otomatis'));
 btnMulaiMingguan.addEventListener('click', () => runAction('jalankan_mingguan', { autoNext: false }));
+btnCekJurnal.addEventListener('click', () => runAction('cek_jurnal'));
 btnAutoLintasMinggu.addEventListener('click', () => {
   if (!AUTO_NEXT_WEEK_ENABLED) return;
   runAction('jalankan_mingguan', { autoNext: true });
 });
 
 btnStop.addEventListener('click', async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getTargetTab();
   if (tab) {
     chrome.tabs.sendMessage(tab.id, { action: 'hentikan_proses' });
   }

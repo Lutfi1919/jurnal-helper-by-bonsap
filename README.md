@@ -6,6 +6,11 @@ Jurnal Helper adalah ekstensi browser untuk membantu mengisi jurnal harian dan m
 
 - Mengisi jurnal harian secara otomatis.
 - Mengisi jurnal mingguan secara otomatis.
+- Memeriksa jurnal harian dan mingguan yang belum diisi dari tombol **Cek jurnal**.
+- Menambahkan jurnal manual berdasarkan nama yang tampil, frekuensi harian/mingguan, jawaban utama, dan isian kolom tambahan.
+- Memilih hari global untuk pengerjaan jurnal harian.
+- Menyimpan perubahan aturan otomatis saat pengaturan diubah.
+- Membuka popup sebagai jendela bebas yang dapat dipindah.
 - Mengatur hari pelaksanaan terpisah untuk shalat malam, dhuha, shalat 5 waktu, dan mengaji.
 - Mengatur shalat 5 waktu dengan pilihan otomatis, berjamaah, tidak berjamaah, atau tidak melaksanakan.
 - Tombol **Pilih Semua / Kosongkan** untuk memilih atau menghapus semua hari sekaligus.
@@ -61,8 +66,10 @@ Jika repository bersifat privat, pastikan akun GitHub Anda memiliki akses. Setel
 3. Klik ikon Jurnal Helper di toolbar browser.
 4. Pastikan sakelar **Status** dalam keadaan aktif, lalu pilih kecepatan proses.
 5. Klik **Jurnal Harian** atau **Jurnal Mingguan** sesuai kebutuhan.
-6. Untuk menghentikan proses, buka popup ekstensi dan klik **Berhenti**.
-7. Setelah proses selesai, periksa kembali entri jurnal di Kejar.id.
+6. Klik **Cek jurnal** untuk memeriksa jurnal yang belum lengkap pada halaman aktif.
+7. Pada **Kustomisasi Aturan > Manual**, masukkan nama jurnal seperti yang tampil di Kejar.id, frekuensi, jawaban utama, dan isian tambahan dengan format `Nama kolom = jawaban` per baris.
+8. Klik ikon panah di popup untuk membuka **Jendela bebas** yang dapat digeser. Untuk menghentikan proses, klik **Berhenti**.
+9. Setelah proses selesai, periksa kembali entri jurnal di Kejar.id.
 
 Ekstensi hanya berjalan pada halaman `https://app.kejar.id/*`. Jika tombol tidak bekerja setelah ekstensi dipasang atau diperbarui, muat ulang halaman Kejar.id lalu coba lagi.
 
@@ -83,5 +90,8 @@ Ekstensi hanya berjalan pada halaman `https://app.kejar.id/*`. Jika tombol tidak
 
 Ekstensi mengisi data berdasarkan aturan otomatis di dalam kode. Tinjau kembali pilihan dan hasil jurnal sebelum mengandalkannya sebagai catatan final. Perubahan pada tampilan atau struktur halaman Kejar.id dapat menyebabkan otomatisasi tidak berjalan sebagaimana mestinya.
 
+Jurnal manual dicocokkan dengan teks nama pada halaman. Jawaban utama harus cocok dengan opsi yang tersedia; isian tambahan dicari berdasarkan label, nama, ID, atau placeholder kolom. Popup toolbar bawaan Chrome tetap terikat ke ikon extension; gunakan **Jendela bebas** untuk memindahkannya.
+
 # JANGAN LUPA STAR REPO INI!!!
+
 Fitur **Auto Lintas Minggu** untuk sementara dinonaktifkan dan dapat diaktifkan kembali melalui flag `AUTO_NEXT_WEEK_ENABLED` di `popup.js` dan `content.js`.

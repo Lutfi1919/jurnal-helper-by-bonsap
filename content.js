@@ -147,6 +147,7 @@ function showNeoAlert(message, type = "success") {
 // dont touch this code above, it's for the alert pop-up design
 
 let stopProcess = false;
+let checkOnlyIncomplete = false;
 const AUTO_NEXT_WEEK_ENABLED = false;
 let widgetHideTimer = null;
 let widgetRemoveTimer = null;
@@ -429,7 +430,7 @@ async function getCustomRules() {
     chrome.storage.local.get(
       [
         'ruleTahajud', 'ruleDhuha', 'ruleDays', 'ruleTahajudDays', 'ruleDhuhaDays', 'ruleMengajiDays',
-        'ruleShalatHarian', 'ruleShalatHarianDays'
+        'ruleShalatHarian', 'ruleShalatHarianDays', 'ruleDailyDays'
       ],
       (result) => {
         const legacyDays = result.ruleDays !== undefined ? result.ruleDays : [0, 1, 2, 3, 4, 5, 6];
@@ -440,7 +441,8 @@ async function getCustomRules() {
           dhuhaDays: result.ruleDhuhaDays !== undefined ? result.ruleDhuhaDays : legacyDays,
           mengajiDays: result.ruleMengajiDays !== undefined ? result.ruleMengajiDays : legacyDays,
           shalatHarian: result.ruleShalatHarian || "auto",
-          shalatHarianDays: result.ruleShalatHarianDays !== undefined ? result.ruleShalatHarianDays : [0, 1, 2, 3, 4, 5, 6]
+          shalatHarianDays: result.ruleShalatHarianDays !== undefined ? result.ruleShalatHarianDays : [0, 1, 2, 3, 4, 5, 6],
+          dailyDays: result.ruleDailyDays !== undefined ? result.ruleDailyDays : [0, 1, 2, 3, 4, 5, 6]
         });
       }
     );
@@ -607,7 +609,29 @@ async function applyWeeklyWitness(modal, weeklyRules) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === "jalankan_otomatis") {
+  if (request.action === "cek_jurnal") {
+    checkOnlyIncomplete = true;
+    stopProcess = false;
+    chrome.storage.local.get(['extensionActive'], async (result) => {
+      if (result.extensionActive === false) {
+        showNeoAlert("Ekstensi sedang dalam posisi OFF!", "warning");
+        chrome.runtime.sendMessage({ action: "proses_selesai" });
+        return;
+      }
+
+      const hasDaily = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
+      const hasWeekly = Boolean(document.querySelector('#render-habituation-weekly a.habit-weekly'));
+      if (hasDaily) await jalankanDenganKontrol(request.speed);
+      if (!stopProcess && hasWeekly) await jalankanMingguanLintasMinggu(request.speed, false);
+      if (!hasDaily && !hasWeekly) {
+        showNeoAlert("Tidak ditemukan jurnal harian atau mingguan di halaman ini.", "warning");
+      }
+      checkOnlyIncomplete = false;
+      chrome.runtime.sendMessage({ action: "proses_selesai" });
+    });
+    sendResponse({ status: "started" });
+  } else if (request.action === "jalankan_otomatis") {
+    checkOnlyIncomplete = false;
     stopProcess = false;
     chrome.storage.local.get(['extensionActive'], async (result) => {
       const isActive = result.extensionActive !== false; 
@@ -622,6 +646,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     });
     sendResponse({ status: "started" });
   } else if (request.action === "jalankan_mingguan") {
+    checkOnlyIncomplete = false;
     stopProcess = false;
     chrome.storage.local.get(['extensionActive'], async (result) => {
       const isActive = result.extensionActive !== false; 
@@ -783,6 +808,7 @@ async function jalankanDenganKontrol(speedMode) {
   }
 
   const dates = [...new Set(allCells.map(c => c.getAttribute('data-date')))];
+  const allowedDays = rules.dailyDays.map(Number);
   showFloatingWidget("Jurnal Harian", "Menyiapkan data...");
   
   for (let d = 0; d < dates.length; d++) {
@@ -791,6 +817,7 @@ async function jalankanDenganKontrol(speedMode) {
 
     // Tentukan hari untuk filter aturan per-habit
     const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (!checkOnlyIncomplete && !allowedDays.includes(dayOfWeek)) continue;
 
     updateFloatingWidget({
       subtitle: `Memproses ${date} • ${d + 1}/${dates.length}`,
@@ -807,7 +834,19 @@ async function jalankanDenganKontrol(speedMode) {
 
     // Ambil SEMUA sel pada tanggal tersebut (baik yang bertuliskan "Isi" maupun yang sudah terisi)
     const cellsForDay = Array.from(document.querySelectorAll(`.column-daily-habit[data-date="${date}"]`));
-    const activeCells = cellsForDay.filter(cell => !cell.classList.contains('cursor-not-allowed'));
+    const activeCells = cellsForDay.filter(cell =>
+      checkOnlyIncomplete
+        ? isDailyCellIncomplete(cell)
+        : !cell.classList.contains('cursor-not-allowed')
+    );
+    if (checkOnlyIncomplete && activeCells.length === 0) {
+      if (editBtn) {
+        const th = editBtn.closest('th');
+        const daySaveBtn = th ? th.querySelector('.daily-habit-save-button') : null;
+        if (daySaveBtn) daySaveBtn.click();
+      }
+      continue;
+    }
 
     for (let i = 0; i < activeCells.length; i++) {
       if (stopProcess) break;
@@ -841,7 +880,7 @@ async function jalankanDenganKontrol(speedMode) {
         habitAllowedToday = rules.shalatHarianDays.includes(dayOfWeek);
       }
 
-      if (!habitAllowedToday) continue;
+      if (!habitAllowedToday && !checkOnlyIncomplete) continue;
 
       const trigger = cell.querySelector('.button-dropdown-caption, [data-toggle="dropdown"]') || cell;
       trigger.click();
@@ -1085,4 +1124,13 @@ async function jalankanMingguanOtomatis(speedMode) {
 
     safetyCounter++;
   }
+}
+
+function isDailyCellIncomplete(cell) {
+  const caption = cell.querySelector('.button-dropdown-caption');
+  const text = (caption ? caption.textContent : cell.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return !text || /^(isi|pilih|belum diisi|belum dikerjakan|-)$/i.test(text);
 }

@@ -34,18 +34,29 @@ const weeklyNote = $('weeklyNote');
 const weeklyHabitList = $('weeklyHabitList');
 const weeklyEmpty = $('weeklyEmpty');
 const btnReloadHabits = $('btnReloadHabits');
+const manualJournalName = $('manualJournalName');
+const manualJournalFrequency = $('manualJournalFrequency');
+const manualJournalAnswer = $('manualJournalAnswer');
+const manualJournalFields = $('manualJournalFields');
+const manualJournalList = $('manualJournalList');
+const manualJournalEmpty = $('manualJournalEmpty');
+const btnAddManualJournal = $('btnAddManualJournal');
 
 const rows = {
   tahajudDays: document.querySelector('[data-days="tahajudDays"]'),
   dhuhaDays: document.querySelector('[data-days="dhuhaDays"]'),
   shalatHarianDays: document.querySelector('[data-days="shalatHarianDays"]'),
-  mengajiDays: document.querySelector('[data-days="mengajiDays"]')
+  mengajiDays: document.querySelector('[data-days="mengajiDays"]'),
+  dailyDays: document.querySelector('[data-days="dailyDays"]')
 };
 
 let toastTimer = null;
 let weeklyHabits = [];
 let weeklyRulesState = {};
 let savedWeeklyRulesCache = {};
+let manualJournals = [];
+let settingsLoaded = false;
+let autosaveTimer = null;
 
 function showToast(message, type = 'success') {
   const icons = { success: '✅', error: '⚠️', warning: '🔔' };
@@ -173,6 +184,58 @@ function switchTab(name) {
   });
 }
 
+function renderManualJournals() {
+  manualJournalList.innerHTML = '';
+  manualJournalEmpty.classList.toggle('hide', manualJournals.length > 0);
+
+  manualJournals.forEach((journal) => {
+    const item = document.createElement('div');
+    item.className = 'manual-journal';
+    const details = document.createElement('div');
+    const title = document.createElement('strong');
+    const summary = document.createElement('span');
+    const remove = document.createElement('button');
+    title.textContent = journal.name;
+    summary.textContent = `${journal.frequency === 'weekly' ? 'Mingguan' : 'Harian'} · ${journal.answer || 'Tanpa jawaban utama'}`;
+    remove.type = 'button';
+    remove.className = 'manual-remove';
+    remove.dataset.removeJournal = journal.id;
+    remove.textContent = 'Hapus';
+    details.append(title, summary);
+    item.append(details, remove);
+    manualJournalList.appendChild(item);
+  });
+}
+
+function getSettingsToSave() {
+  const settings = {
+    ruleTahajud: tahajudSelect.value,
+    ruleDhuha: dhuhaSelect.value,
+    ruleTahajudDays: getDayRow(rows.tahajudDays),
+    ruleDhuhaDays: getDayRow(rows.dhuhaDays),
+    ruleShalatHarian: shalatHarianSelect.value,
+    ruleShalatHarianDays: getDayRow(rows.shalatHarianDays),
+    ruleMengajiDays: getDayRow(rows.mengajiDays),
+    ruleDailyDays: getDayRow(rows.dailyDays),
+    manualJournals
+  };
+
+  if (weeklyHabits.length > 0 || Object.keys(savedWeeklyRulesCache).length > 0) {
+    settings.weeklyHabitRules = weeklyRulesState;
+  }
+  return settings;
+}
+
+function saveSettingsSilently() {
+  if (!settingsLoaded) return;
+  chrome.storage.local.set(getSettingsToSave());
+}
+
+function scheduleAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(saveSettingsSilently, 250);
+}
+
 tabs.forEach((tab) => {
   tab.addEventListener('click', () => switchTab(tab.dataset.tab));
 });
@@ -229,6 +292,19 @@ function sendMessageToTab(tabId, message) {
       else resolve(response);
     });
   });
+}
+
+async function getTargetTab() {
+  const tabId = Number(new URLSearchParams(window.location.search).get('tabId'));
+  if (Number.isInteger(tabId) && tabId > 0) {
+    try {
+      return await chrome.tabs.get(tabId);
+    } catch (error) {
+      return null;
+    }
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab || null;
 }
 
 function refreshHabitCard(card, rule) {
@@ -433,6 +509,52 @@ weeklyHabitList.addEventListener('input', (event) => {
   if (rule) rule.witnessName = input.value;
 });
 
+btnAddManualJournal.addEventListener('click', () => {
+  const name = manualJournalName.value.trim();
+  if (!name) {
+    showToast('Isi nama jurnal terlebih dahulu.', 'error');
+    manualJournalName.focus();
+    return;
+  }
+  if (manualJournals.some((journal) => normalizeName(journal.name) === normalizeName(name))) {
+    showToast('Nama jurnal tersebut sudah tersimpan.', 'warning');
+    return;
+  }
+
+  manualJournals.push({
+    id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    frequency: manualJournalFrequency.value === 'weekly' ? 'weekly' : 'daily',
+    answer: manualJournalAnswer.value.trim(),
+    fields: manualJournalFields.value.trim()
+  });
+  manualJournalName.value = '';
+  manualJournalAnswer.value = '';
+  manualJournalFields.value = '';
+  renderManualJournals();
+  scheduleAutosave();
+  showToast('Jurnal manual ditambahkan.', 'success');
+});
+
+manualJournalList.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-remove-journal]');
+  if (!button) return;
+  manualJournals = manualJournals.filter((journal) => journal.id !== button.dataset.removeJournal);
+  renderManualJournals();
+  scheduleAutosave();
+});
+
+document.addEventListener('click', (event) => {
+  if (!settingsLoaded) return;
+  if (event.target.closest('.day-toggle, [data-all-days], .option, .habit-status, .habit-days, .habit-witness')) {
+    scheduleAutosave();
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (settingsLoaded && event.target.matches('.habit-witness-name')) scheduleAutosave();
+});
+
 async function loadWeeklyHabits() {
   weeklyNote.textContent = 'Memuat daftar habit mingguan...';
   weeklyEmpty.classList.add('hide');
@@ -457,7 +579,7 @@ async function loadWeeklyHabits() {
   let habits = [];
   let fromPage = false;
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await getTargetTab();
     if (tab && tab.id) {
       const response = await sendMessageToTab(tab.id, { action: 'get_weekly_habits' });
       if (response && Array.isArray(response.habits) && response.habits.length > 0) {
@@ -497,7 +619,7 @@ chrome.storage.local.get(
   [
     'ruleTahajud', 'ruleDhuha', 'ruleDays',
     'ruleTahajudDays', 'ruleDhuhaDays', 'ruleMengajiDays',
-    'ruleShalatHarian', 'ruleShalatHarianDays'
+    'ruleShalatHarian', 'ruleShalatHarianDays', 'ruleDailyDays', 'manualJournals'
   ],
   (result) => {
     const legacyDays = result.ruleDays !== undefined ? result.ruleDays : ALL_DAYS;
@@ -512,8 +634,12 @@ chrome.storage.local.get(
     setDayRow(rows.dhuhaDays, result.ruleDhuhaDays !== undefined ? result.ruleDhuhaDays : legacyDays);
     setDayRow(rows.shalatHarianDays, result.ruleShalatHarianDays !== undefined ? result.ruleShalatHarianDays : ALL_DAYS);
     setDayRow(rows.mengajiDays, result.ruleMengajiDays !== undefined ? result.ruleMengajiDays : legacyDays);
+    setDayRow(rows.dailyDays, result.ruleDailyDays !== undefined ? result.ruleDailyDays : ALL_DAYS);
+    manualJournals = Array.isArray(result.manualJournals) ? result.manualJournals : [];
+    renderManualJournals();
 
     Object.values(rows).forEach(syncAllDaysButton);
+    settingsLoaded = true;
   }
 );
 
@@ -546,19 +672,7 @@ btnSave.addEventListener('click', () => {
     }
   }
 
-  const settings = {
-    ruleTahajud: tahajudSelect.value,
-    ruleDhuha: dhuhaSelect.value,
-    ruleTahajudDays: getDayRow(rows.tahajudDays),
-    ruleDhuhaDays: getDayRow(rows.dhuhaDays),
-    ruleShalatHarian: shalatHarianSelect.value,
-    ruleShalatHarianDays: getDayRow(rows.shalatHarianDays),
-    ruleMengajiDays: getDayRow(rows.mengajiDays)
-  };
-
-  if (weeklyHabits.length > 0 || Object.keys(savedWeeklyRulesCache).length > 0) {
-    settings.weeklyHabitRules = weeklyRulesState;
-  }
+  const settings = getSettingsToSave();
 
   chrome.storage.local.set(settings, () => {
     btnSave.classList.add('saved');
@@ -579,7 +693,8 @@ function goBack() {
   document.body.style.transition = 'opacity .18s ease, transform .18s ease';
   document.body.style.opacity = '0';
   document.body.style.transform = 'scale(.98)';
-  setTimeout(() => { window.location.href = 'popup.html'; }, 160);
+  const search = window.location.search;
+  setTimeout(() => { window.location.href = `popup.html${search}`; }, 160);
 }
 
 btnBack.addEventListener('click', goBack);

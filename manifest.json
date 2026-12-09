@@ -5,7 +5,8 @@
   "description": "A Chrome extension that helps you fill out your journal automatically on Kejar.id.",
   "permissions": [
     "activeTab",
-    "storage"
+    "storage",
+    "windows"
   ],
   "content_scripts": [
     {
