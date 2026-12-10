@@ -6,6 +6,10 @@ Jurnal Helper adalah ekstensi browser untuk membantu mengisi jurnal harian dan m
 
 - Mengisi jurnal harian secara otomatis.
 - Mengisi jurnal mingguan secara otomatis.
+- Mengisi jurnal harian, mingguan, atau keduanya sekaligus.
+- Memproses minggu ini saja atau berpindah minggu otomatis setelah jurnal pada minggu aktif dipastikan lengkap.
+- Menandatangani jurnal guru secara opsional setelah pemeriksaan dan pengisian jurnal harian serta mingguan selesai.
+- Menyimpan kredensial tanda tangan hanya di sesi browser, bukan di penyimpanan permanen.
 - Memeriksa jurnal harian dan mingguan yang belum diisi dari tombol **Cek jurnal**.
 - Menambahkan jurnal manual berdasarkan nama yang tampil, frekuensi harian/mingguan, jawaban utama, dan isian kolom tambahan.
 - Memilih hari global untuk pengerjaan jurnal harian.
@@ -65,11 +69,12 @@ Jika repository bersifat privat, pastikan akun GitHub Anda memiliki akses. Setel
 2. Buka halaman yang memuat tabel jurnal harian atau mingguan.
 3. Klik ikon Jurnal Helper di toolbar browser.
 4. Pastikan sakelar **Status** dalam keadaan aktif, lalu pilih kecepatan proses.
-5. Klik **Jurnal Harian** atau **Jurnal Mingguan** sesuai kebutuhan.
-6. Klik **Cek jurnal** untuk memeriksa jurnal yang belum lengkap pada halaman aktif.
-7. Pada **Kustomisasi Aturan > Manual**, masukkan nama jurnal seperti yang tampil di Kejar.id, frekuensi, jawaban utama, dan isian tambahan dengan format `Nama kolom = jawaban` per baris.
-8. Klik ikon panah di popup untuk membuka **Jendela bebas** yang dapat digeser. Untuk menghentikan proses, klik **Berhenti**.
-9. Setelah proses selesai, periksa kembali entri jurnal di Kejar.id.
+5. Pilih **Harian**, **Mingguan**, atau **Keduanya**, lalu pilih **Minggu ini** atau **Sampai beres** sebelum menekan **Mulai Isi Jurnal**.
+6. Untuk tanda tangan otomatis, aktifkan **Tanda tangan otomatis** di popup lalu isi username dan password akun siswa pada form yang muncul. Kredensial hilang saat browser ditutup.
+7. **Cek jurnal** tetap tersedia untuk mengisi jurnal yang belum lengkap pada minggu aktif.
+8. Pada **Kustomisasi Aturan > Manual**, masukkan nama jurnal seperti yang tampil di Kejar.id, frekuensi, jawaban utama, dan isian tambahan dengan format `Nama kolom = jawaban` per baris.
+9. Klik ikon panah di popup untuk membuka **Jendela bebas** yang dapat digeser. Untuk menghentikan proses, klik **Berhenti**.
+10. Setelah proses selesai, periksa kembali entri jurnal di Kejar.id. Tanda tangan yang sudah disimpan tidak dapat diedit kembali di Kejar.id.
 
 Ekstensi hanya berjalan pada halaman `https://app.kejar.id/*`. Jika tombol tidak bekerja setelah ekstensi dipasang atau diperbarui, muat ulang halaman Kejar.id lalu coba lagi.
 
@@ -86,6 +91,8 @@ Ekstensi hanya berjalan pada halaman `https://app.kejar.id/*`. Jika tombol tidak
 2. Tekan **Ctrl + Shift + R** untuk refresh halaman Kejar.id.
 3. Jalankan ulang jurnal. Entri yang belum terisi akan diproses kembali.
 
+Untuk melihat penyebab proses macet, buka DevTools pada tab Kejar.id dengan **F12** atau **Ctrl + Shift + J**, lalu cari `[Jurnal Helper]` di Console. Jika proses tertahan lebih dari 15 detik, log `[STUCK]` menampilkan langkah terakhir dan durasinya. Kirim log `[ERROR]` atau `[STUCK]` beserta beberapa log sebelumnya saat meminta bantuan; log mencatat tahap dan nama jurnal, bukan isi jawaban.
+
 ## Catatan
 
 Ekstensi mengisi data berdasarkan aturan otomatis di dalam kode. Tinjau kembali pilihan dan hasil jurnal sebelum mengandalkannya sebagai catatan final. Perubahan pada tampilan atau struktur halaman Kejar.id dapat menyebabkan otomatisasi tidak berjalan sebagaimana mestinya.
@@ -94,4 +101,4 @@ Jurnal manual dicocokkan dengan teks nama pada halaman. Jawaban utama harus coco
 
 # JANGAN LUPA STAR REPO INI!!!
 
-Fitur **Auto Lintas Minggu** untuk sementara dinonaktifkan dan dapat diaktifkan kembali melalui flag `AUTO_NEXT_WEEK_ENABLED` di `popup.js` dan `content.js`.
+Auto lintas minggu tersedia melalui pilihan **Sampai beres** di popup. Sebelum pindah, ekstensi memeriksa bahwa jurnal yang dipilih sudah lengkap. Auto tanda tangan memeriksa jurnal harian dan mingguan, lalu menandatangani setelah lengkap.
