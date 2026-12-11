@@ -149,8 +149,63 @@ function showNeoAlert(message, type = "success") {
 let stopProcess = false;
 let checkOnlyIncomplete = false;
 const AUTO_NEXT_WEEK_ENABLED = false;
+const DIAGNOSTIC_STALL_MS = 15000;
 let widgetHideTimer = null;
 let widgetRemoveTimer = null;
+let diagnosticRun = null;
+
+function startDiagnosticRun(action) {
+  if (diagnosticRun && diagnosticRun.watchdog) clearInterval(diagnosticRun.watchdog);
+
+  const now = Date.now();
+  diagnosticRun = {
+    id: now.toString(36),
+    action,
+    startedAt: now,
+    lastAt: now,
+    lastStep: 'Menerima perintah',
+    watchdog: null
+  };
+  diagnosticLog('info', 'Run dimulai');
+  diagnosticRun.watchdog = setInterval(() => {
+    const stalledMs = Date.now() - diagnosticRun.lastAt;
+    if (stalledMs >= DIAGNOSTIC_STALL_MS) {
+      console.warn('[Jurnal Helper][STUCK]', {
+        runId: diagnosticRun.id,
+        action: diagnosticRun.action,
+        lastStep: diagnosticRun.lastStep,
+        stalledMs,
+        elapsedMs: Date.now() - diagnosticRun.startedAt,
+        hint: 'Tidak ada checkpoint baru. Lihat langkah terakhir untuk menemukan bagian yang tertahan.'
+      });
+      diagnosticRun.lastAt = Date.now();
+    }
+  }, 5000);
+}
+
+function diagnosticLog(level, step, details = {}) {
+  if (diagnosticRun) {
+    diagnosticRun.lastAt = Date.now();
+    diagnosticRun.lastStep = step;
+  }
+
+  const entry = {
+    runId: diagnosticRun ? diagnosticRun.id : null,
+    action: diagnosticRun ? diagnosticRun.action : null,
+    elapsedMs: diagnosticRun ? Date.now() - diagnosticRun.startedAt : 0,
+    step,
+    ...details
+  };
+  const log = console[level] || console.log;
+  log.call(console, `[Jurnal Helper][${level.toUpperCase()}]`, entry);
+}
+
+function finishDiagnosticRun(outcome) {
+  if (!diagnosticRun) return;
+  diagnosticLog('info', 'Run berakhir', { outcome });
+  clearInterval(diagnosticRun.watchdog);
+  diagnosticRun = null;
+}
 
 function ensureWidgetStyles() {
   if (document.getElementById('jh-widget-styles')) return;
@@ -253,6 +308,7 @@ function showFloatingWidget(title, subtitle) {
 
     widget.querySelector('#jh-widget-stop').addEventListener('click', () => {
       stopProcess = true;
+      diagnosticLog('warn', 'Penghentian diminta dari widget');
       updateFloatingWidget({ subtitle: 'Menghentikan proses...' });
       const stopBtn = document.getElementById('jh-widget-stop');
       if (stopBtn) {
@@ -394,17 +450,89 @@ function isVisible(element) {
   return Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
 }
 
-async function waitForSalatModal(timeout = 3000) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeout) {
-    const specificModal = document.querySelector('#modal-salat-zikir');
-    if (isVisible(specificModal)) return specificModal;
+function findVisibleSalatModal() {
+  const specificModal = document.querySelector('#modal-salat-zikir');
+  if (isVisible(specificModal)) return specificModal;
+  return Array.from(document.querySelectorAll('.modal-content')).find(isVisible) || null;
+}
 
-    const visibleModal = Array.from(document.querySelectorAll('.modal-content')).find(isVisible);
-    if (visibleModal) return visibleModal;
-    await sleep(50);
-  }
-  return null;
+function findVisibleDailyDropdown(cell) {
+  const cellDropdown = cell.querySelector('.dropdown-menu');
+  if (isVisible(cellDropdown) && cellDropdown.querySelector('.dropdown-item')) return cellDropdown;
+  return Array.from(document.querySelectorAll('.dropdown-menu.show')).find((dropdown) =>
+    isVisible(dropdown) && dropdown.querySelector('.dropdown-item')
+  ) || null;
+}
+
+function waitForDailyEditor(editButton, timeout = 2000) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const header = editButton.closest('th');
+    let observer;
+    let timeoutId;
+    let settled = false;
+
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      observer.disconnect();
+      clearTimeout(timeoutId);
+      resolve({ ready, waitMs: Date.now() - startedAt });
+    };
+
+    const check = () => {
+      const saveButton = header && header.querySelector('.daily-habit-save-button');
+      if (isVisible(saveButton)) finish(true);
+    };
+
+    observer = new MutationObserver(check);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'aria-hidden']
+    });
+    timeoutId = setTimeout(() => finish(false), timeout);
+    check();
+  });
+}
+
+function waitForDailyInput(cell, timeout = 3000) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    let observer;
+    let timeoutId;
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      observer.disconnect();
+      clearTimeout(timeoutId);
+      resolve(result);
+    };
+
+    const check = () => {
+      const dropdown = findVisibleDailyDropdown(cell);
+      if (dropdown) {
+        finish({ type: 'dropdown', element: dropdown, waitMs: Date.now() - startedAt });
+        return;
+      }
+
+      const modal = findVisibleSalatModal();
+      if (modal) finish({ type: 'modal', element: modal, waitMs: Date.now() - startedAt });
+    };
+
+    observer = new MutationObserver(check);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'aria-hidden']
+    });
+    timeoutId = setTimeout(() => finish(null), timeout);
+    check();
+  });
 }
 
 function clickModalOption(modal, selectors, labelText) {
@@ -608,61 +736,89 @@ async function applyWeeklyWitness(modal, weeklyRules) {
   nameInput.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === "cek_jurnal") {
-    checkOnlyIncomplete = true;
-    stopProcess = false;
-    chrome.storage.local.get(['extensionActive'], async (result) => {
-      if (result.extensionActive === false) {
-        showNeoAlert("Ekstensi sedang dalam posisi OFF!", "warning");
-        chrome.runtime.sendMessage({ action: "proses_selesai" });
+async function runRequestedAction(request) {
+  startDiagnosticRun(request.action);
+  let outcome = 'completed';
+
+  try {
+    const settings = await new Promise((resolve, reject) => {
+      chrome.storage.local.get(['extensionActive'], (result) => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve(result);
+      });
+    });
+
+    if (settings.extensionActive === false) {
+      diagnosticLog('warn', 'Perintah dibatalkan karena ekstensi nonaktif');
+      showNeoAlert("Ekstensi sedang dalam posisi OFF!", "warning");
+      return;
+    }
+
+    if (request.action === 'cek_jurnal') {
+      const hasDaily = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
+      const hasWeekly = Boolean(document.querySelector('#render-habituation-weekly a.habit-weekly'));
+      diagnosticLog('info', 'Jenis jurnal pada halaman diperiksa', { hasDaily, hasWeekly });
+      if (hasDaily) await jalankanDenganKontrol(request.speed, hasWeekly);
+      if (!stopProcess && hasWeekly) await jalankanMingguanLintasMinggu(request.speed, false);
+      if (!hasDaily && !hasWeekly) {
+        diagnosticLog('warn', 'Tidak ada jurnal harian atau mingguan pada halaman');
+        showNeoAlert("Tidak ditemukan jurnal harian atau mingguan di halaman ini.", "warning");
+      }
+    } else if (request.action === 'mulai_pengisian') {
+      const autoSign = request.autoSign === true;
+      const credentials = request.signatureCredentials || {};
+      if (autoSign && (!credentials.signatureUsername || !credentials.signaturePassword)) {
+        diagnosticLog('warn', 'Auto tanda tangan dibatalkan karena kredensial belum lengkap');
+        showNeoAlert('Isi username dan password tanda tangan di pengaturan akun terlebih dahulu.', 'warning');
         return;
       }
 
-      const hasDaily = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
-      const hasWeekly = Boolean(document.querySelector('#render-habituation-weekly a.habit-weekly'));
-      if (hasDaily) await jalankanDenganKontrol(request.speed);
-      if (!stopProcess && hasWeekly) await jalankanMingguanLintasMinggu(request.speed, false);
-      if (!hasDaily && !hasWeekly) {
-        showNeoAlert("Tidak ditemukan jurnal harian atau mingguan di halaman ini.", "warning");
-      }
-      checkOnlyIncomplete = false;
-      chrome.runtime.sendMessage({ action: "proses_selesai" });
-    });
-    sendResponse({ status: "started" });
-  } else if (request.action === "jalankan_otomatis") {
-    checkOnlyIncomplete = false;
-    stopProcess = false;
-    chrome.storage.local.get(['extensionActive'], async (result) => {
-      const isActive = result.extensionActive !== false; 
-      if (!isActive) {
-        showNeoAlert("Ekstensi sedang dalam posisi OFF!", "warning");
-        chrome.runtime.sendMessage({ action: "proses_selesai" });
-        return;
-      }
-      
+      const journalType = ['daily', 'weekly', 'both'].includes(request.journalType)
+        ? request.journalType
+        : 'daily';
+      const journalTypes = autoSign || journalType === 'both'
+        ? ['daily', 'weekly']
+        : [journalType];
+      checkOnlyIncomplete = true;
+      await jalankanWorkflowMingguan({
+        speedMode: request.speed,
+        journalTypes,
+        allWeeks: request.weekScope === 'all',
+        autoSign,
+        credentials
+      });
+    } else if (request.action === 'jalankan_otomatis') {
       await jalankanDenganKontrol(request.speed);
-      chrome.runtime.sendMessage({ action: "proses_selesai" });
-    });
-    sendResponse({ status: "started" });
-  } else if (request.action === "jalankan_mingguan") {
-    checkOnlyIncomplete = false;
-    stopProcess = false;
-    chrome.storage.local.get(['extensionActive'], async (result) => {
-      const isActive = result.extensionActive !== false; 
-      if (!isActive) {
-        showNeoAlert("Ekstensi sedang dalam posisi OFF!", "warning");
-        chrome.runtime.sendMessage({ action: "proses_selesai" });
-        return;
-      }
-      
+    } else if (request.action === 'jalankan_mingguan') {
       const autoNext = AUTO_NEXT_WEEK_ENABLED && request.autoNext === true;
       await jalankanMingguanLintasMinggu(request.speed, autoNext);
-      chrome.runtime.sendMessage({ action: "proses_selesai" });
+    }
+  } catch (error) {
+    outcome = 'failed';
+    diagnosticLog('error', 'Unhandled exception saat menjalankan perintah', {
+      message: error && error.message ? error.message : String(error),
+      stack: error && error.stack ? error.stack : null
     });
-    sendResponse({ status: "started" });
+    finishFloatingWidget(false, 'Proses gagal. Buka Console untuk detail.', 5000);
+    showNeoAlert('Terjadi error saat menjalankan proses. Buka Console untuk melihat detail.', 'error');
+  } finally {
+    checkOnlyIncomplete = false;
+    if (outcome !== 'failed' && stopProcess) outcome = 'stopped';
+    finishDiagnosticRun(outcome);
+    chrome.runtime.sendMessage({ action: 'proses_selesai' });
+  }
+}
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (['cek_jurnal', 'jalankan_otomatis', 'jalankan_mingguan'].includes(request.action)) {
+    checkOnlyIncomplete = request.action === 'cek_jurnal';
+    stopProcess = false;
+    sendResponse({ status: 'started' });
+    void runRequestedAction(request);
   } else if (request.action === "hentikan_proses") {
     stopProcess = true;
+    diagnosticLog('warn', 'Penghentian diminta dari popup');
     sendResponse({ status: "stopped" });
   } else if (request.action === "get_weekly_habits") {
     const habits = [];
@@ -794,7 +950,8 @@ function applyShalatHarianModal(modal, mode) {
 }
 
 // LOGIKA HARIAN (DIPERBARUI: Menimpa jurnal yang sudah terisi & filter hari kustom)
-async function jalankanDenganKontrol(speedMode) {
+async function jalankanDenganKontrol(speedMode, deferSuccess = false, quietStop = false) {
+  diagnosticLog('info', 'Persiapan jurnal harian');
   let delay = 200;
   if (speedMode === "normal") delay = 600;
   if (speedMode === "instant") delay = 0;
@@ -803,11 +960,13 @@ async function jalankanDenganKontrol(speedMode) {
 
   const allCells = Array.from(document.querySelectorAll('.column-daily-habit[data-date]'));
   if (allCells.length === 0) {
+    diagnosticLog('warn', 'Tabel jurnal harian tidak ditemukan');
     showNeoAlert("Tidak ditemukan tabel jurnal harian di halaman ini.", "warning");
     return;
   }
 
   const dates = [...new Set(allCells.map(c => c.getAttribute('data-date')))];
+  diagnosticLog('info', 'Data jurnal harian ditemukan', { cellCount: allCells.length, dateCount: dates.length });
   const allowedDays = rules.dailyDays.map(Number);
   showFloatingWidget("Jurnal Harian", "Menyiapkan data...");
   
@@ -827,7 +986,15 @@ async function jalankanDenganKontrol(speedMode) {
     const editBtn = document.querySelector(`.daily-habit-edit-button[data-date="${date}"]`);
     if (editBtn) {
       editBtn.click();
-      await sleep(delay > 0 ? delay : 30);
+      const editorState = await waitForDailyEditor(editBtn);
+      if (editorState.ready) {
+        diagnosticLog('info', 'Mode edit tanggal siap', { date, waitMs: editorState.waitMs });
+      } else {
+        diagnosticLog('warn', 'Tombol simpan tanggal tidak muncul setelah masuk mode edit', {
+          date,
+          waitMs: editorState.waitMs
+        });
+      }
     }
 
     if (stopProcess) break;
@@ -840,6 +1007,7 @@ async function jalankanDenganKontrol(speedMode) {
         : !cell.classList.contains('cursor-not-allowed')
     );
     if (checkOnlyIncomplete && activeCells.length === 0) {
+      diagnosticLog('info', 'Tanggal dilewati, tidak ada jurnal yang perlu diisi', { date });
       if (editBtn) {
         const th = editBtn.closest('th');
         const daySaveBtn = th ? th.querySelector('.daily-habit-save-button') : null;
@@ -847,6 +1015,13 @@ async function jalankanDenganKontrol(speedMode) {
       }
       continue;
     }
+
+    diagnosticLog('info', 'Tanggal siap diproses', {
+      date,
+      totalCells: cellsForDay.length,
+      activeCells: activeCells.length,
+      editButtonFound: Boolean(editBtn)
+    });
 
     for (let i = 0; i < activeCells.length; i++) {
       if (stopProcess) break;
@@ -865,6 +1040,11 @@ async function jalankanDenganKontrol(speedMode) {
       }
       const groupAttr = cell.getAttribute('data-group') || "";
       const textInfo = (habitName + " " + groupAttr).toLowerCase();
+      diagnosticLog('info', 'Jurnal harian diproses', {
+        date,
+        item: `${i + 1}/${activeCells.length}`,
+        habit: habitName.trim() || groupAttr || 'tidak diketahui'
+      });
 
       let habitAllowedToday = true;
       let mengajiMelaksanakan = true;
@@ -883,11 +1063,16 @@ async function jalankanDenganKontrol(speedMode) {
       if (!habitAllowedToday && !checkOnlyIncomplete) continue;
 
       const trigger = cell.querySelector('.button-dropdown-caption, [data-toggle="dropdown"]') || cell;
+      const inputPromise = waitForDailyInput(cell);
       trigger.click();
-      await sleep(delay > 0 ? 200 : 30); 
-
-      const dropdownMenu = cell.querySelector('.dropdown-menu') || document.querySelector('.dropdown-menu.show');
+      const inputState = await inputPromise;
+      const dropdownMenu = inputState && inputState.type === 'dropdown' ? inputState.element : null;
       if (dropdownMenu) {
+        diagnosticLog('info', 'Dropdown jurnal harian siap', {
+          date,
+          habit: habitName.trim() || groupAttr || 'tidak diketahui',
+          waitMs: inputState.waitMs
+        });
         const items = Array.from(dropdownMenu.querySelectorAll('.dropdown-item'));
         let targetItem = null;
 
@@ -915,14 +1100,29 @@ async function jalankanDenganKontrol(speedMode) {
         if (targetItem) {
           targetItem.click();
         } else if (items.length > 0) {
+          diagnosticLog('warn', 'Pilihan jurnal tidak cocok, memakai opsi pertama', {
+            date,
+            habit: habitName.trim() || groupAttr || 'tidak diketahui',
+            optionCount: items.length
+          });
           items[0].click();
+        } else {
+          diagnosticLog('warn', 'Menu pilihan terbuka tanpa opsi', {
+            date,
+            habit: habitName.trim() || groupAttr || 'tidak diketahui'
+          });
         }
         await sleep(delay);
         continue;
       }
 
-      const modalContent = await waitForSalatModal();
+      const modalContent = inputState && inputState.type === 'modal' ? inputState.element : null;
       if (modalContent) {
+        diagnosticLog('info', 'Modal jurnal harian siap', {
+          date,
+          habit: habitName.trim() || groupAttr || 'tidak diketahui',
+          waitMs: inputState.waitMs
+        });
         const modalTitle = modalContent.querySelector('.modal-title, .font-17');
         const titleText = modalTitle ? modalTitle.textContent.toLowerCase() : textInfo;
 
@@ -952,12 +1152,29 @@ async function jalankanDenganKontrol(speedMode) {
 
         const modalSaveBtn = modalContent.querySelector('.create-salat-zikir') || document.querySelector('.create-salat-zikir');
         if (modalSaveBtn) {
+          diagnosticLog('info', 'Menyimpan modal jurnal harian', {
+            date,
+            habit: habitName.trim() || groupAttr || 'tidak diketahui'
+          });
           modalSaveBtn.click();
         } else {
+          diagnosticLog('warn', 'Tombol simpan modal jurnal harian tidak ditemukan', {
+            date,
+            habit: habitName.trim() || groupAttr || 'tidak diketahui'
+          });
           const closeBtn = document.querySelector('.modal-header .close');
           if (closeBtn) closeBtn.click();
         }
         await sleep(delay > 0 ? delay : 50);
+      } else {
+        diagnosticLog('warn', 'Modal jurnal harian tidak muncul setelah menunggu', {
+          date,
+          habit: habitName.trim() || groupAttr || 'tidak diketahui',
+          timeoutMs: 3000,
+          triggerTag: trigger.tagName,
+          triggerClass: typeof trigger.className === 'string' ? trigger.className : '',
+          cellClass: typeof cell.className === 'string' ? cell.className : ''
+        });
       }
     }
 
@@ -967,17 +1184,24 @@ async function jalankanDenganKontrol(speedMode) {
       const th = editBtn.closest('th');
       const daySaveBtn = th ? th.querySelector('.daily-habit-save-button') : null;
       if (daySaveBtn) {
+        diagnosticLog('info', 'Menyimpan perubahan jurnal harian', { date });
         daySaveBtn.click();
         await sleep(delay > 0 ? 250 : 40); 
+      } else {
+        diagnosticLog('warn', 'Tombol simpan tanggal tidak ditemukan', { date });
       }
     }
   }
 
   if (!stopProcess) {
-    playCompletionSound();
-    finishFloatingWidget(true, "Jurnal harian sudah terisi");
-    showNeoAlert("Jurnal harian selesai diisi. Jika ada jurnal yang belum terisi, jalankan ulang dari popup.", "success");
-  } else {
+    if (deferSuccess) {
+      diagnosticLog('info', 'Notifikasi sukses harian ditunda sampai pengecekan mingguan selesai');
+    } else {
+      playCompletionSound();
+      finishFloatingWidget(true, "Jurnal harian sudah terisi");
+      showNeoAlert("Jurnal harian selesai diisi. Jika ada jurnal yang belum terisi, jalankan ulang dari popup.", "success");
+    }
+  } else if (!quietStop) {
     finishFloatingWidget(false, "Proses dibatalkan", 1200);
     showNeoAlert("Proses dihentikan. Jika extension macet, tekan Ctrl + Shift + R lalu jalankan ulang jurnal yang belum terisi.", "error");
   }
@@ -988,9 +1212,11 @@ async function jalankanMingguanLintasMinggu(speedMode, autoNext) {
   let weekLoopCount = 0;
   const maxWeeks = 10;
 
+  diagnosticLog('info', 'Persiapan jurnal mingguan', { autoNext });
   showFloatingWidget("Jurnal Mingguan", "Menyiapkan data...");
 
   while (weekLoopCount < maxWeeks && !stopProcess) {
+    diagnosticLog('info', 'Minggu jurnal mingguan dimulai', { week: weekLoopCount + 1 });
     updateFloatingWidget({
       subtitle: `Memproses minggu ${weekLoopCount + 1}`,
       progress: (weekLoopCount / maxWeeks) * 100
@@ -1024,7 +1250,7 @@ async function jalankanMingguanLintasMinggu(speedMode, autoNext) {
   }
 }
 
-async function jalankanMingguanOtomatis(speedMode) {
+async function jalankanMingguanOtomatis(speedMode, strict = false) {
   let delay = 400;
   if (speedMode === "normal") delay = 1000;
   if (speedMode === "instant") delay = 120;
@@ -1036,6 +1262,7 @@ async function jalankanMingguanOtomatis(speedMode) {
   while (!stopProcess && safetyCounter < maxItems) {
     const link = document.querySelector('#render-habituation-weekly a.habit-weekly');
     if (!link) {
+      diagnosticLog('info', 'Tidak ada habit mingguan tersisa');
       break;
     }
 
@@ -1043,6 +1270,11 @@ async function jalankanMingguanOtomatis(speedMode) {
     const habitName = tr ? (tr.querySelector('td') ? tr.querySelector('td').textContent : '').trim() : '';
     const habitId = (tr && tr.getAttribute('data-habit-id')) || link.getAttribute('data-habit-id') || '';
     const rule = getHabitRule(weeklyConfig.habitRules, habitId, habitName, weeklyConfig.defaults);
+    diagnosticLog('info', 'Habit mingguan diproses', {
+      item: `${safetyCounter + 1}/${maxItems}`,
+      habit: habitName || `habit ${safetyCounter + 1}`,
+      habitId: habitId || null
+    });
 
     updateFloatingWidget({
       subtitle: `Mengisi ${habitName || `habit ${safetyCounter + 1}`}`,
@@ -1060,6 +1292,12 @@ async function jalankanMingguanOtomatis(speedMode) {
     }
 
     if (!modal) {
+      diagnosticLog('warn', 'Modal habit mingguan tidak muncul', {
+        habit: habitName || `habit ${safetyCounter + 1}`,
+        attempts,
+        timeoutMs: attempts * 100
+      });
+      if (strict) throw new Error(`Modal habit mingguan tidak muncul untuk "${habitName || habitId || 'tidak diketahui'}".`);
       safetyCounter++;
       continue;
     }
@@ -1114,12 +1352,19 @@ async function jalankanMingguanOtomatis(speedMode) {
       saveBtn.classList.remove('btn-primary-disable');
       saveBtn.classList.add('btn-primary');
       
+      diagnosticLog('info', 'Menyimpan habit mingguan', {
+        habit: habitName || `habit ${safetyCounter + 1}`
+      });
       saveBtn.click();
       await sleep(delay > 0 ? 800 : 250); 
     } else {
+      diagnosticLog('warn', 'Tombol simpan habit mingguan tidak ditemukan', {
+        habit: habitName || `habit ${safetyCounter + 1}`
+      });
       const closeBtn = modal.querySelector('.close, [data-dismiss="modal"]');
       if (closeBtn) closeBtn.click();
       await sleep(400);
+      if (strict) throw new Error(`Tombol simpan habit mingguan tidak ditemukan untuk "${habitName || habitId || 'tidak diketahui'}".`);
     }
 
     safetyCounter++;
