@@ -3,26 +3,49 @@ const $ = (id) => document.getElementById(id);
 const toggle = $('toggleExtension');
 const btnMulai = $('btnMulai');
 const btnMulaiMingguan = $('btnMulaiMingguan');
+const btnMulaiKeduanya = $('btnMulaiKeduanya');
 const btnCekJurnal = $('btnCekJurnal');
-const btnAutoLintasMinggu = $('btnAutoLintasMinggu');
 const btnSettings = $('btnSettings');
 const btnPopout = $('btnPopout');
 const btnStop = $('btnStop');
 const speedSelect = $('speedSelect');
-const autoNextWeekCheckbox = $('autoNextWeek');
 const speedSegmented = $('speedSegmented');
 const speedHint = $('speedHint');
+const modeSegmented = $('modeSegmented');
+const modeHint = $('modeHint');
+const autoSignToggle = $('autoSignToggle');
+const ttdFields = $('ttdFields');
+const sigUsername = $('sigUsername');
+const sigPassword = $('sigPassword');
+const btnTogglePassword = $('btnTogglePassword');
+const rememberCredentials = $('rememberCredentials');
 const statusCard = $('statusCard');
 const statusText = $('statusText');
 const statusBadge = $('statusBadge');
 const actions = $('actions');
 const runningPanel = $('runningPanel');
+const runningTitle = $('runningTitle');
+const runningSub = $('runningSub');
+const runningWeekBadge = $('runningWeekBadge');
 const siteNote = $('siteNote');
 const toast = $('toast');
 const toastMsg = $('toastMsg');
 
 const SPEED_HINTS = { instant: 'Tanpa jeda', fast: 'Seimbang', normal: 'Aman' };
-const AUTO_NEXT_WEEK_ENABLED = false;
+const MODE_HINTS = { single: '1 MINGGU', all: 'SEMUA MINGGU' };
+
+// Single source of truth untuk pengaturan popup
+const settings = {
+  extensionActive: true,
+  speed: 'fast',
+  mode: 'single', // 'single' | 'all'
+  autoSign: false,
+  rememberCredentials: false,
+  signatureUsername: '',
+  signaturePassword: ''
+};
+
+let storageReady = false;
 let toastTimer = null;
 
 function showToast(message, type = 'success') {
@@ -38,6 +61,7 @@ function showToast(message, type = 'success') {
 
 function setSpeedUI(value) {
   const speed = SPEED_HINTS[value] ? value : 'fast';
+  settings.speed = speed;
   speedSelect.value = speed;
   speedHint.textContent = SPEED_HINTS[speed];
   speedSegmented.querySelectorAll('button').forEach((btn) => {
@@ -45,44 +69,111 @@ function setSpeedUI(value) {
   });
 }
 
-function updateStatusUI(isActive) {
-  statusCard.classList.toggle('is-off', !isActive);
-  statusBadge.classList.toggle('off', !isActive);
-  statusBadge.textContent = isActive ? 'ON' : 'OFF';
-  statusText.textContent = isActive ? 'Aktif' : 'Nonaktif';
+function setModeUI(mode) {
+  const normalized = mode === 'all' ? 'all' : 'single';
+  settings.mode = normalized;
+  modeHint.textContent = MODE_HINTS[normalized];
+  modeSegmented.querySelectorAll('button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === normalized);
+  });
 }
 
-function updateButtonVisibility(isActive, isAutoNext) {
-  const running = !runningPanel.classList.contains('hide');
-  const showAuto = AUTO_NEXT_WEEK_ENABLED && isActive && isAutoNext;
+function setAutoSignUI(enabled) {
+  settings.autoSign = Boolean(enabled);
+  autoSignToggle.checked = settings.autoSign;
+  ttdFields.classList.toggle('is-open', settings.autoSign);
+}
 
-  btnMulai.classList.toggle('hide', showAuto || running);
-  btnMulaiMingguan.classList.toggle('hide', showAuto || running);
+function persistCredentialsIfRemembered() {
+  settings.rememberCredentials = rememberCredentials.checked;
+  settings.signatureUsername = sigUsername.value;
+  settings.signaturePassword = sigPassword.value;
+
+  if (settings.rememberCredentials) {
+    chrome.storage.local.set({
+      rememberSignatureCredentials: true,
+      signatureUsername: settings.signatureUsername,
+      signaturePassword: settings.signaturePassword
+    });
+  } else {
+    chrome.storage.local.remove(['signatureUsername', 'signaturePassword']);
+    chrome.storage.local.set({ rememberSignatureCredentials: false });
+  }
+}
+
+function updateStatusUI(isActive) {
+  settings.extensionActive = Boolean(isActive);
+  statusCard.classList.toggle('is-off', !settings.extensionActive);
+  statusBadge.classList.toggle('off', !settings.extensionActive);
+  statusBadge.textContent = settings.extensionActive ? 'ON' : 'OFF';
+  statusText.textContent = settings.extensionActive ? 'Aktif' : 'Nonaktif';
+}
+
+function updateButtonVisibility(isActive) {
+  const running = !runningPanel.classList.contains('hide');
+
+  btnMulai.classList.toggle('hide', running);
+  btnMulaiMingguan.classList.toggle('hide', running);
+  btnMulaiKeduanya.classList.toggle('hide', running);
   btnCekJurnal.classList.toggle('hide', running);
-  btnAutoLintasMinggu.classList.toggle('hide', !showAuto || running);
 
   btnMulai.disabled = !isActive;
   btnMulaiMingguan.disabled = !isActive;
+  btnMulaiKeduanya.disabled = !isActive;
   btnCekJurnal.disabled = !isActive;
-  btnAutoLintasMinggu.disabled = !isActive;
   btnSettings.disabled = !isActive;
+  autoSignToggle.disabled = !isActive;
 
   if (isActive && !running) {
     actions.classList.remove('hide');
   }
 }
 
-chrome.storage.local.get(['extensionActive', 'speedSetting', 'autoNextWeek'], (result) => {
-  const isActive = result.extensionActive !== false;
-  const isAutoNext = AUTO_NEXT_WEEK_ENABLED && result.autoNextWeek === true;
+function loadSettingsFromStorage() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(
+      [
+        'extensionActive',
+        'speedSetting',
+        'executionMode',
+        'weekScope',
+        'autoSignEnabled',
+        'rememberSignatureCredentials',
+        'signatureUsername',
+        'signaturePassword'
+      ],
+      (result) => {
+        const isActive = result.extensionActive !== false;
+        const storedMode = result.executionMode === 'all' || result.executionMode === 'single'
+          ? result.executionMode
+          : (result.weekScope === 'all' ? 'all' : 'single');
+        const remember = result.rememberSignatureCredentials === true;
+        const autoSign = result.autoSignEnabled === true;
 
-  toggle.checked = isActive;
-  autoNextWeekCheckbox.checked = isAutoNext;
-  setSpeedUI(result.speedSetting || 'fast');
-  updateStatusUI(isActive);
-  updateButtonVisibility(isActive, isAutoNext);
-});
+        toggle.checked = isActive;
+        rememberCredentials.checked = remember;
+        settings.rememberCredentials = remember;
 
+        if (remember) {
+          sigUsername.value = result.signatureUsername || '';
+          sigPassword.value = result.signaturePassword || '';
+          settings.signatureUsername = sigUsername.value;
+          settings.signaturePassword = sigPassword.value;
+        }
+
+        setSpeedUI(result.speedSetting || 'fast');
+        setModeUI(storedMode);
+        setAutoSignUI(autoSign);
+        updateStatusUI(isActive);
+        updateButtonVisibility(isActive);
+        storageReady = true;
+        resolve(settings);
+      }
+    );
+  });
+}
+
+void loadSettingsFromStorage();
 checkCurrentSite();
 
 async function getTargetTab() {
@@ -112,7 +203,7 @@ toggle.addEventListener('change', () => {
   const isActive = toggle.checked;
   updateStatusUI(isActive);
   chrome.storage.local.set({ extensionActive: isActive }, () => {
-    updateButtonVisibility(isActive, autoNextWeekCheckbox.checked);
+    updateButtonVisibility(isActive);
     showToast(isActive ? 'Ekstensi diaktifkan' : 'Ekstensi dinonaktifkan', isActive ? 'success' : 'warning');
   });
 });
@@ -121,27 +212,70 @@ speedSegmented.addEventListener('click', (event) => {
   const btn = event.target.closest('button[data-speed]');
   if (!btn) return;
   const value = btn.dataset.speed;
-  if (speedSelect.value === value) return;
+  if (settings.speed === value) return;
 
   setSpeedUI(value);
   chrome.storage.local.set({ speedSetting: value });
   showToast(`Kecepatan: ${SPEED_HINTS[value]}`, 'success');
 });
 
-autoNextWeekCheckbox.addEventListener('change', () => {
-  if (!AUTO_NEXT_WEEK_ENABLED) {
-    autoNextWeekCheckbox.checked = false;
-    return;
-  }
+modeSegmented.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-mode]');
+  if (!btn) return;
+  const mode = btn.dataset.mode === 'all' ? 'all' : 'single';
+  if (settings.mode === mode) return;
 
-  const isAutoNext = autoNextWeekCheckbox.checked;
-  chrome.storage.local.set({ autoNextWeek: isAutoNext }, () => {
-    updateButtonVisibility(toggle.checked, isAutoNext);
-    showToast(
-      isAutoNext ? 'Mode auto lintas minggu aktif' : 'Mode auto lintas minggu nonaktif',
-      isAutoNext ? 'success' : 'warning'
-    );
-  });
+  setModeUI(mode);
+  chrome.storage.local.set({ executionMode: mode, weekScope: mode });
+  showToast(`Mode: ${MODE_HINTS[mode]}`, 'success');
+});
+
+autoSignToggle.addEventListener('change', () => {
+  const enabled = autoSignToggle.checked;
+  setAutoSignUI(enabled);
+  chrome.storage.local.set({ autoSignEnabled: enabled });
+
+  if (enabled && settings.mode !== 'all') {
+    setModeUI('all');
+    chrome.storage.local.set({ executionMode: 'all', weekScope: 'all' });
+    showToast('Auto TTD aktif • Mode disetel ke SEMUA MINGGU', 'success');
+  } else {
+    showToast(enabled ? 'Auto TTD diaktifkan' : 'Auto TTD dinonaktifkan', enabled ? 'success' : 'warning');
+  }
+});
+
+btnTogglePassword.addEventListener('click', () => {
+  const showing = sigPassword.type === 'text';
+  const nextType = showing ? 'password' : 'text';
+
+  sigPassword.classList.add('type-switching');
+  sigPassword.type = nextType;
+  btnTogglePassword.classList.toggle('is-visible', !showing);
+  btnTogglePassword.setAttribute('aria-pressed', String(!showing));
+
+  setTimeout(() => {
+    sigPassword.classList.remove('type-switching');
+  }, 220);
+});
+
+rememberCredentials.addEventListener('change', () => {
+  persistCredentialsIfRemembered();
+  showToast(
+    rememberCredentials.checked
+      ? 'Kredensial disimpan di storage lokal'
+      : 'Kredensial tidak disimpan',
+    rememberCredentials.checked ? 'success' : 'warning'
+  );
+});
+
+sigUsername.addEventListener('input', () => {
+  settings.signatureUsername = sigUsername.value;
+  if (rememberCredentials.checked) persistCredentialsIfRemembered();
+});
+
+sigPassword.addEventListener('input', () => {
+  settings.signaturePassword = sigPassword.value;
+  if (rememberCredentials.checked) persistCredentialsIfRemembered();
 });
 
 btnSettings.addEventListener('click', () => {
@@ -159,12 +293,27 @@ btnPopout.addEventListener('click', async () => {
     url: chrome.runtime.getURL(`popup.html${search}`),
     type: 'popup',
     width: 360,
-    height: 700,
+    height: 760,
     focused: true
   }, () => {
     if (chrome.runtime.lastError) showToast('Tidak dapat membuka jendela bebas.', 'error');
   });
 });
+
+function validateAutoSignInputs() {
+  if (!settings.autoSign) return true;
+
+  const username = sigUsername.value.trim();
+  const password = sigPassword.value;
+  if (!username || !password) {
+    setAutoSignUI(true);
+    showToast('Username dan password akun siswa belum diisi', 'warning');
+    if (!username) sigUsername.focus();
+    else sigPassword.focus();
+    return false;
+  }
+  return true;
+}
 
 async function runAction(action, extra = {}) {
   const tab = await getTargetTab();
@@ -175,11 +324,11 @@ async function runAction(action, extra = {}) {
     return;
   }
 
-  setRunningState();
+  setRunningState(extra.mode === 'all');
 
   chrome.tabs.sendMessage(
     tab.id,
-    { action, speed: speedSelect.value, ...extra },
+    { action, speed: settings.speed, ...extra },
     () => {
       if (chrome.runtime.lastError) {
         showToast('Gagal terhubung. Refresh halaman (F5).', 'error');
@@ -189,13 +338,32 @@ async function runAction(action, extra = {}) {
   );
 }
 
-btnMulai.addEventListener('click', () => runAction('jalankan_otomatis'));
-btnMulaiMingguan.addEventListener('click', () => runAction('jalankan_mingguan', { autoNext: false }));
-btnCekJurnal.addEventListener('click', () => runAction('cek_jurnal'));
-btnAutoLintasMinggu.addEventListener('click', () => {
-  if (!AUTO_NEXT_WEEK_ENABLED) return;
-  runAction('jalankan_mingguan', { autoNext: true });
-});
+async function runJournalWorkflow(task) {
+  if (!storageReady) {
+    await loadSettingsFromStorage();
+  }
+
+  if (!validateAutoSignInputs()) return;
+
+  // Baca mode & kredensial terbaru dari state/DOM
+  const mode = settings.mode === 'all' ? 'all' : 'single';
+  const autoSign = settings.autoSign === true;
+  const username = sigUsername.value.trim();
+  const password = sigPassword.value;
+
+  await runAction('mulai_pengisian', {
+    task,
+    mode,
+    speed: settings.speed,
+    autoSign,
+    credentials: autoSign ? { username, password } : null
+  });
+}
+
+btnMulai.addEventListener('click', () => void runJournalWorkflow('daily'));
+btnMulaiMingguan.addEventListener('click', () => void runJournalWorkflow('weekly'));
+btnMulaiKeduanya.addEventListener('click', () => void runJournalWorkflow('both'));
+btnCekJurnal.addEventListener('click', () => void runAction('cek_jurnal'));
 
 btnStop.addEventListener('click', async () => {
   const tab = await getTargetTab();
@@ -209,16 +377,34 @@ btnStop.addEventListener('click', async () => {
 chrome.runtime.onMessage.addListener((request) => {
   if (request.action === 'proses_selesai') {
     resetButtons();
+  } else if (request.action === 'workflow_progress') {
+    if (request.title) runningTitle.textContent = request.title;
+    if (request.subtitle) runningSub.textContent = request.subtitle;
+    if (request.weekLabel) {
+      runningWeekBadge.textContent = request.weekLabel;
+      runningWeekBadge.classList.remove('hide');
+    } else {
+      runningWeekBadge.classList.add('hide');
+    }
+  } else if (request.action === 'workflow_toast') {
+    if (request.message) {
+      showToast(request.message, request.toastType || 'success');
+    }
   }
 });
 
-function setRunningState() {
+function setRunningState(isMultiWeek = false) {
   actions.classList.add('hide');
   runningPanel.classList.remove('hide');
+  runningTitle.textContent = 'Sedang mengisi jurnal...';
+  runningSub.textContent = 'Jangan tutup atau refresh halaman';
+  runningWeekBadge.classList.toggle('hide', !isMultiWeek);
+  if (isMultiWeek) runningWeekBadge.textContent = 'Minggu 1';
 }
 
 function resetButtons() {
   runningPanel.classList.add('hide');
+  runningWeekBadge.classList.add('hide');
   actions.classList.remove('hide');
-  updateButtonVisibility(toggle.checked, autoNextWeekCheckbox.checked);
+  updateButtonVisibility(settings.extensionActive);
 }

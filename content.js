@@ -148,7 +148,8 @@ function showNeoAlert(message, type = "success") {
 
 let stopProcess = false;
 let checkOnlyIncomplete = false;
-const AUTO_NEXT_WEEK_ENABLED = false;
+const AUTO_NEXT_WEEK_ENABLED = true;
+const MAX_WEEKS_LIMIT = 30;
 const DIAGNOSTIC_STALL_MS = 15000;
 let widgetHideTimer = null;
 let widgetRemoveTimer = null;
@@ -197,7 +198,7 @@ function diagnosticLog(level, step, details = {}) {
     ...details
   };
   const log = console[level] || console.log;
-  log.call(console, `[Jurnal Helper][${level.toUpperCase()}]`, entry);
+  log.call(console, `[JurnalHelper][${level.toUpperCase()}]`, entry);
 }
 
 function finishDiagnosticRun(outcome) {
@@ -756,6 +757,23 @@ async function runRequestedAction(request) {
     }
 
     if (request.action === 'cek_jurnal') {
+      const religionCfg = await new Promise((resolve) => {
+        chrome.storage.local.get(['religionMode', 'christianSettings'], (res) => resolve(res || {}));
+      });
+      const religionMode = religionCfg.religionMode === 'kristen' ? 'kristen' : 'islam';
+      validateSelectedReligionMode(religionMode);
+
+      if (religionMode === 'kristen') {
+        await jalankanWorkflowKristen({
+          speedMode: request.speed || 'fast',
+          task: 'both',
+          mode: 'single',
+          autoSign: false,
+          christianSettings: religionCfg.christianSettings || { daily: {}, weekly: {} }
+        });
+        return;
+      }
+
       const hasDaily = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
       const hasWeekly = Boolean(document.querySelector('#render-habituation-weekly a.habit-weekly'));
       diagnosticLog('info', 'Jenis jurnal pada halaman diperiksa', { hasDaily, hasWeekly });
@@ -767,57 +785,111 @@ async function runRequestedAction(request) {
       }
     } else if (request.action === 'mulai_pengisian') {
       const autoSign = request.autoSign === true;
-      const credentials = request.signatureCredentials || {};
-      if (autoSign && (!credentials.signatureUsername || !credentials.signaturePassword)) {
-        diagnosticLog('warn', 'Auto tanda tangan dibatalkan karena kredensial belum lengkap');
-        showNeoAlert('Isi username dan password tanda tangan di pengaturan akun terlebih dahulu.', 'warning');
+      const rawCreds = request.credentials || request.signatureCredentials || {};
+      const credentials = {
+        username: (rawCreds.username || rawCreds.signatureUsername || '').trim(),
+        password: rawCreds.password || rawCreds.signaturePassword || ''
+      };
+
+      if (autoSign && (!credentials.username || !credentials.password)) {
+        diagnosticLog('warn', 'Auto TTD dibatalkan karena kredensial belum lengkap');
+        showNeoAlert('Username dan password akun siswa belum diisi.', 'warning');
         return;
       }
 
-      const journalType = ['daily', 'weekly', 'both'].includes(request.journalType)
-        ? request.journalType
-        : 'daily';
-      const journalTypes = autoSign || journalType === 'both'
-        ? ['daily', 'weekly']
-        : [journalType];
-      checkOnlyIncomplete = true;
-      await jalankanWorkflowMingguan({
-        speedMode: request.speed,
-        journalTypes,
-        allWeeks: request.weekScope === 'all',
-        autoSign,
-        credentials
+      const rawTask = request.task || request.journalType;
+      const task = ['daily', 'weekly', 'both'].includes(rawTask) ? rawTask : 'daily';
+      const mode = request.mode === 'all' || request.weekScope === 'all' ? 'all' : 'single';
+
+      const religionCfg = await new Promise((resolve) => {
+        chrome.storage.local.get(['religionMode', 'christianSettings'], (res) => resolve(res || {}));
       });
+      const religionMode = religionCfg.religionMode === 'kristen' ? 'kristen' : 'islam';
+
+      diagnosticLog('info', 'Mode dan task diterima content script', {
+        religionMode,
+        mode,
+        task,
+        speed: request.speed || 'fast',
+        autoSign
+      });
+
+      if (religionMode === 'kristen') {
+        await jalankanWorkflowKristen({
+          speedMode: request.speed || 'fast',
+          task,
+          mode,
+          autoSign,
+          credentials,
+          christianSettings: religionCfg.christianSettings || { daily: {}, weekly: {} }
+        });
+      } else {
+        await jalankanWorkflowMingguan({
+          speedMode: request.speed || 'fast',
+          task,
+          mode,
+          autoSign,
+          credentials
+        });
+      }
     } else if (request.action === 'jalankan_otomatis') {
+      const religionCfg = await new Promise((resolve) => {
+        chrome.storage.local.get(['religionMode'], (res) => resolve(res || {}));
+      });
+      validateSelectedReligionMode(religionCfg.religionMode === 'kristen' ? 'kristen' : 'islam');
       await jalankanDenganKontrol(request.speed);
     } else if (request.action === 'jalankan_mingguan') {
+      const religionCfg = await new Promise((resolve) => {
+        chrome.storage.local.get(['religionMode'], (res) => resolve(res || {}));
+      });
+      validateSelectedReligionMode(religionCfg.religionMode === 'kristen' ? 'kristen' : 'islam');
       const autoNext = AUTO_NEXT_WEEK_ENABLED && request.autoNext === true;
       await jalankanMingguanLintasMinggu(request.speed, autoNext);
     }
   } catch (error) {
+    if (error && error.name === 'UnopenedDateStopError') {
+      outcome = 'stopped_unopened_date';
+      const stopMessage = error.message;
+      await clearWorkflowState();
+      diagnosticLog('warn', 'Otomatisasi dihentikan karena tanggal belum terbuka', {
+        message: stopMessage,
+        ...(error.details || {})
+      });
+      notifyPopupToast(stopMessage, 'warning');
+      finishFloatingWidget(false, stopMessage, 5000);
+      showNeoAlert(stopMessage, 'warning');
+      return;
+    }
     outcome = 'failed';
+    const errorMessage = error && error.message ? error.message : String(error);
     diagnosticLog('error', 'Unhandled exception saat menjalankan perintah', {
-      message: error && error.message ? error.message : String(error),
+      message: errorMessage,
       stack: error && error.stack ? error.stack : null
     });
-    finishFloatingWidget(false, 'Proses gagal. Buka Console untuk detail.', 5000);
-    showNeoAlert('Terjadi error saat menjalankan proses. Buka Console untuk melihat detail.', 'error');
+    notifyPopupToast(errorMessage, 'error');
+    finishFloatingWidget(false, errorMessage, 5000);
+    showNeoAlert(errorMessage || 'Terjadi error saat menjalankan proses. Buka Console untuk melihat detail.', 'error');
   } finally {
     checkOnlyIncomplete = false;
     if (outcome !== 'failed' && stopProcess) outcome = 'stopped';
     finishDiagnosticRun(outcome);
-    chrome.runtime.sendMessage({ action: 'proses_selesai' });
+    try {
+      chrome.runtime.sendMessage({ action: 'proses_selesai' }, () => void chrome.runtime.lastError);
+    } catch (e) {
+      // Abaikan jika popup tidak terbuka
+    }
   }
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (['cek_jurnal', 'jalankan_otomatis', 'jalankan_mingguan'].includes(request.action)) {
+  if (['cek_jurnal', 'jalankan_otomatis', 'jalankan_mingguan', 'mulai_pengisian'].includes(request.action)) {
     checkOnlyIncomplete = request.action === 'cek_jurnal';
     stopProcess = false;
     sendResponse({ status: 'started' });
     void runRequestedAction(request);
   } else if (request.action === "hentikan_proses") {
     stopProcess = true;
+    void clearWorkflowState();
     diagnosticLog('warn', 'Penghentian diminta dari popup');
     sendResponse({ status: "stopped" });
   } else if (request.action === "get_weekly_habits") {
@@ -965,14 +1037,29 @@ async function jalankanDenganKontrol(speedMode, deferSuccess = false, quietStop 
     return;
   }
 
-  const dates = [...new Set(allCells.map(c => c.getAttribute('data-date')))];
-  diagnosticLog('info', 'Data jurnal harian ditemukan', { cellCount: allCells.length, dateCount: dates.length });
+  const dates = [...new Set(allCells.map(c => c.getAttribute('data-date')).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  diagnosticLog('info', 'Data jurnal harian ditemukan', { cellCount: allCells.length, dateCount: dates.length, dates });
   const allowedDays = rules.dailyDays.map(Number);
   showFloatingWidget("Jurnal Harian", "Menyiapkan data...");
   
   for (let d = 0; d < dates.length; d++) {
     if (stopProcess) break;
     const date = dates[d];
+
+    if (checkOnlyIncomplete && isDailyDateDisabled(date)) {
+      const cellsForDisabledDay = Array.from(document.querySelectorAll(`.column-daily-habit[data-date="${date}"]`));
+      const hasEmptyCell = cellsForDisabledDay.some(isDailyCellEmptyText);
+      const hasLaterOpenDate = dates.slice(d + 1).some((laterDate) => !isDailyDateDisabled(laterDate));
+      if (hasEmptyCell || !hasLaterOpenDate) {
+        const { dayName, formattedDate } = formatIndoDayAndDate(date);
+        throw new UnopenedDateStopError(
+          `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+          { date, dayName }
+        );
+      }
+      diagnosticLog('info', 'Tanggal terkunci namun sudah terisi, dilewati', { date });
+      continue;
+    }
 
     // Tentukan hari untuk filter aturan per-habit
     const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
@@ -1186,7 +1273,17 @@ async function jalankanDenganKontrol(speedMode, deferSuccess = false, quietStop 
       if (daySaveBtn) {
         diagnosticLog('info', 'Menyimpan perubahan jurnal harian', { date });
         daySaveBtn.click();
-        await sleep(delay > 0 ? 250 : 40); 
+        const saved = await waitForCondition(() => {
+          if (isPageLoading()) return false;
+          const currentSaveBtn = th ? th.querySelector('.daily-habit-save-button') : null;
+          const currentEditBtn = th ? th.querySelector('.daily-habit-edit-button') : null;
+          return (!currentSaveBtn || !isVisible(currentSaveBtn)) || Boolean(currentEditBtn && isVisible(currentEditBtn));
+        }, { timeout: 5000, interval: 80 });
+        diagnosticLog(saved ? 'info' : 'warn', 'Status simpan jurnal harian', {
+          date,
+          saved: Boolean(saved)
+        });
+        await sleep(delay > 0 ? 120 : 30);
       } else {
         diagnosticLog('warn', 'Tombol simpan tanggal tidak ditemukan', { date });
       }
@@ -1210,12 +1307,15 @@ async function jalankanDenganKontrol(speedMode, deferSuccess = false, quietStop 
 // LOGIKA MINGGUAN LINTAS MINGGU
 async function jalankanMingguanLintasMinggu(speedMode, autoNext) {
   let weekLoopCount = 0;
-  const maxWeeks = 10;
+  const maxWeeks = MAX_WEEKS_LIMIT;
 
-  diagnosticLog('info', 'Persiapan jurnal mingguan', { autoNext });
+  diagnosticLog('info', 'Persiapan jurnal mingguan', { autoNext, maxWeeks });
   showFloatingWidget("Jurnal Mingguan", "Menyiapkan data...");
 
   while (weekLoopCount < maxWeeks && !stopProcess) {
+    await waitForWeekContentReady({ wantDaily: false, wantWeekly: true, timeout: 10000 });
+    if (stopProcess) break;
+
     diagnosticLog('info', 'Minggu jurnal mingguan dimulai', { week: weekLoopCount + 1 });
     updateFloatingWidget({
       subtitle: `Memproses minggu ${weekLoopCount + 1}`,
@@ -1230,13 +1330,12 @@ async function jalankanMingguanLintasMinggu(speedMode, autoNext) {
       break;
     }
 
-    const nextWeekBtn = document.querySelector('#next-week');
-    if (!isVisible(nextWeekBtn)) {
+    const nav = await goNextWeek({ wantDaily: false, wantWeekly: true });
+    if (!nav.moved) {
+      diagnosticLog('info', 'Berhenti pindah minggu pada mode mingguan', { reason: nav.reason, week: weekLoopCount + 1 });
       break;
     }
 
-    nextWeekBtn.click();
-    await sleep(1500);
     weekLoopCount++;
   }
 
@@ -1250,6 +1349,12 @@ async function jalankanMingguanLintasMinggu(speedMode, autoNext) {
   }
 }
 
+function findNextWeeklyHabitLink() {
+  return document.querySelector('#render-habituation-weekly a.habit-weekly')
+    || document.querySelector('#render-habit-weekly-mobile a.habit-weekly')
+    || null;
+}
+
 async function jalankanMingguanOtomatis(speedMode, strict = false) {
   let delay = 400;
   if (speedMode === "normal") delay = 1000;
@@ -1260,14 +1365,14 @@ async function jalankanMingguanOtomatis(speedMode, strict = false) {
   const weeklyConfig = await getWeeklyRules();
 
   while (!stopProcess && safetyCounter < maxItems) {
-    const link = document.querySelector('#render-habituation-weekly a.habit-weekly');
+    const link = findNextWeeklyHabitLink();
     if (!link) {
       diagnosticLog('info', 'Tidak ada habit mingguan tersisa');
       break;
     }
 
-    const tr = link.closest('tr');
-    const habitName = tr ? (tr.querySelector('td') ? tr.querySelector('td').textContent : '').trim() : '';
+    const tr = link.closest('tr, [data-habit-id]');
+    const habitName = tr ? (tr.querySelector('td, .habit-name, .font-weight-bold') ? tr.querySelector('td, .habit-name, .font-weight-bold').textContent : '').trim() : '';
     const habitId = (tr && tr.getAttribute('data-habit-id')) || link.getAttribute('data-habit-id') || '';
     const rule = getHabitRule(weeklyConfig.habitRules, habitId, habitName, weeklyConfig.defaults);
     diagnosticLog('info', 'Habit mingguan diproses', {
@@ -1283,19 +1388,15 @@ async function jalankanMingguanOtomatis(speedMode, strict = false) {
 
     link.click();
 
-    let modal = null;
-    let attempts = 0;
-    while (!modal && attempts < 25 && !stopProcess) {
-      await sleep(100);
-      modal = Array.from(document.querySelectorAll('.modal-content')).find(isVisible);
-      attempts++;
-    }
+    const modal = await waitForCondition(
+      () => Array.from(document.querySelectorAll('.modal-content')).find(isVisible) || null,
+      { timeout: 3500, interval: 80 }
+    );
 
     if (!modal) {
       diagnosticLog('warn', 'Modal habit mingguan tidak muncul', {
         habit: habitName || `habit ${safetyCounter + 1}`,
-        attempts,
-        timeoutMs: attempts * 100
+        timeoutMs: 3500
       });
       if (strict) throw new Error(`Modal habit mingguan tidak muncul untuk "${habitName || habitId || 'tidak diketahui'}".`);
       safetyCounter++;
@@ -1356,14 +1457,25 @@ async function jalankanMingguanOtomatis(speedMode, strict = false) {
         habit: habitName || `habit ${safetyCounter + 1}`
       });
       saveBtn.click();
-      await sleep(delay > 0 ? 800 : 250); 
+      const modalClosed = await waitForCondition(
+        () => !isVisible(modal) && !isPageLoading(),
+        { timeout: 5000, interval: 80 }
+      );
+      diagnosticLog(modalClosed ? 'info' : 'warn', 'Status simpan habit mingguan', {
+        habit: habitName || `habit ${safetyCounter + 1}`,
+        saved: Boolean(modalClosed)
+      });
+      if (!modalClosed && strict) {
+        throw new Error(`Gagal menyimpan habit mingguan "${habitName || habitId || 'tidak diketahui'}" (modal tidak menutup).`);
+      }
+      await sleep(delay > 0 ? Math.min(delay, 250) : 60);
     } else {
       diagnosticLog('warn', 'Tombol simpan habit mingguan tidak ditemukan', {
         habit: habitName || `habit ${safetyCounter + 1}`
       });
       const closeBtn = modal.querySelector('.close, [data-dismiss="modal"]');
       if (closeBtn) closeBtn.click();
-      await sleep(400);
+      await waitForCondition(() => !isVisible(modal), { timeout: 2000, interval: 80 });
       if (strict) throw new Error(`Tombol simpan habit mingguan tidak ditemukan untuk "${habitName || habitId || 'tidak diketahui'}".`);
     }
 
@@ -1371,11 +1483,2200 @@ async function jalankanMingguanOtomatis(speedMode, strict = false) {
   }
 }
 
-function isDailyCellIncomplete(cell) {
-  const caption = cell.querySelector('.button-dropdown-caption');
+function isDailyCellLocked(cell) {
+  return Boolean(
+    !cell
+    || cell.classList.contains('cursor-not-allowed')
+    || cell.classList.contains('disabled')
+    || cell.hasAttribute('disabled')
+    || cell.getAttribute('aria-disabled') === 'true'
+  );
+}
+
+function isDailyCellEmptyText(cell) {
+  if (!cell) return false;
+  const caption = cell.querySelector('.button-dropdown-caption, a, button, .badge');
   const text = (caption ? caption.textContent : cell.textContent || '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
-  return !text || /^(isi|pilih|belum diisi|belum dikerjakan|-)$/i.test(text);
+  return !text || /^(isi(\s+\w+)*|pilih(\s+\w+)*|belum(\s+\w+)*|-|\+|…|\.{3})$/i.test(text);
+}
+
+function isDailyCellIncomplete(cell) {
+  if (isDailyCellLocked(cell)) {
+    return false;
+  }
+  return isDailyCellEmptyText(cell);
+}
+
+// ============================================================================
+// MODULAR WORKFLOW: WAITERS, CHECK, FILL, NEXT WEEK, AUTO SIGN
+// ============================================================================
+
+function notifyPopupProgress({ title, subtitle, weekLabel } = {}) {
+  try {
+    chrome.runtime.sendMessage(
+      { action: 'workflow_progress', title, subtitle, weekLabel },
+      () => void chrome.runtime.lastError
+    );
+  } catch (e) {
+    // Abaikan jika popup tidak terbuka
+  }
+}
+
+function notifyPopupToast(message, toastType = 'success') {
+  try {
+    chrome.runtime.sendMessage(
+      { action: 'workflow_toast', message, toastType },
+      () => void chrome.runtime.lastError
+    );
+  } catch (e) {
+    // Abaikan jika popup tidak terbuka
+  }
+}
+
+function waitForCondition(predicate, { timeout = 5000, interval = 100, observeDom = true } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let observer = null;
+    let pollId = null;
+    let timeoutId = null;
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (observer) observer.disconnect();
+      if (pollId) clearInterval(pollId);
+      if (timeoutId) clearTimeout(timeoutId);
+      resolve(value);
+    };
+
+    const check = () => {
+      if (stopProcess) {
+        finish(null);
+        return;
+      }
+      try {
+        const result = predicate();
+        if (result) finish(result);
+      } catch (err) {
+        // Biarkan polling berlanjut sampai timeout jika DOM sedang transisi
+      }
+    };
+
+    if (observeDom) {
+      observer = new MutationObserver(check);
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style', 'disabled', 'aria-hidden', 'data-key', 'data-date']
+      });
+    }
+
+    pollId = setInterval(check, interval);
+    timeoutId = setTimeout(() => finish(null), timeout);
+    check();
+  });
+}
+
+function waitForElement(selector, { root = document, timeout = 5000, visible = true } = {}) {
+  return waitForCondition(() => {
+    const el = root.querySelector(selector);
+    if (!el) return null;
+    if (visible && !isVisible(el)) return null;
+    return el;
+  }, { timeout, interval: 80 });
+}
+
+function setNativeInputValue(input, value) {
+  if (!input) return;
+  const prototype = Object.getPrototypeOf(input);
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value')
+    || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+  if (descriptor && descriptor.set) {
+    descriptor.set.call(input, value);
+  } else {
+    input.value = value;
+  }
+
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function getWeekSignature() {
+  const dates = Array.from(document.querySelectorAll('.column-daily-habit[data-date]'))
+    .map((el) => el.getAttribute('data-date'))
+    .filter(Boolean);
+  const uniqueDates = [...new Set(dates)];
+  const nextBtn = document.querySelector('#next-week');
+  const nextKey = nextBtn ? (nextBtn.getAttribute('data-key') || '') : '';
+  const weeklyRows = Array.from(document.querySelectorAll('#render-habituation-weekly tr[data-habit-id]'))
+    .map((tr) => `${tr.getAttribute('data-habit-id')}:${tr.querySelectorAll('a.habit-weekly').length}`)
+    .join(',');
+  const headerText = (
+    document.querySelector('#week-title, .week-title, .date-range, .journal-week-title')?.textContent || ''
+  ).replace(/\s+/g, ' ').trim();
+
+  return `${uniqueDates.join('|')}::${nextKey}::${weeklyRows}::${headerText}`;
+}
+
+function detectTotalWeeksLabel() {
+  const candidates = Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, .font-17, .font-15, .badge, span'));
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const match = text.match(/minggu\s*(?:ke-?)?\s*(\d+)\s*(?:\/|dari)\s*(\d+)/i);
+    if (match) {
+      return { current: Number(match[1]), total: Number(match[2]) };
+    }
+  }
+  return null;
+}
+
+class UnopenedDateStopError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'UnopenedDateStopError';
+    this.details = details;
+  }
+}
+
+const INDO_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const INDO_MONTHS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+function formatIndoDayAndDate(dateStr) {
+  const match = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return { dayName: 'Tanggal', formattedDate: String(dateStr || '') };
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const utcDate = new Date(Date.UTC(year, monthIdx, day));
+  const dayName = INDO_DAYS[utcDate.getUTCDay()] || 'Tanggal';
+  const monthName = INDO_MONTHS[monthIdx] || '';
+  return {
+    dayName,
+    formattedDate: `${day} ${monthName} ${year}`.trim()
+  };
+}
+
+function getSortedDailyDates() {
+  return [...new Set(
+    Array.from(document.querySelectorAll('.column-daily-habit[data-date]'))
+      .map((el) => el.getAttribute('data-date'))
+      .filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b));
+}
+
+function isElementDisabled(el) {
+  if (!el) return false;
+  return Boolean(
+    el.disabled
+    || el.hasAttribute('disabled')
+    || el.classList.contains('disabled')
+    || el.classList.contains('cursor-not-allowed')
+    || el.getAttribute('aria-disabled') === 'true'
+  );
+}
+
+function isDailyDateDisabled(date) {
+  if (!date) return false;
+  const editBtn = document.querySelector(`.daily-habit-edit-button[data-date="${date}"]`);
+  if (editBtn && isElementDisabled(editBtn)) {
+    return true;
+  }
+  const cells = Array.from(document.querySelectorAll(`.column-daily-habit[data-date="${date}"]`));
+  if (cells.length > 0 && cells.every(isDailyCellLocked)) {
+    return true;
+  }
+  return false;
+}
+
+function findUnopenedDailyDate() {
+  const dates = getSortedDailyDates();
+  for (let i = 0; i < dates.length; i++) {
+    const date = dates[i];
+    if (!isDailyDateDisabled(date)) continue;
+
+    const cellsForDay = Array.from(document.querySelectorAll(`.column-daily-habit[data-date="${date}"]`));
+    const hasEmptyCell = cellsForDay.some(isDailyCellEmptyText);
+    const hasLaterOpenDate = dates.slice(i + 1).some((laterDate) => !isDailyDateDisabled(laterDate));
+    if (hasEmptyCell || !hasLaterOpenDate) {
+      return date;
+    }
+  }
+  return null;
+}
+
+function checkJournal({ checkDaily = true, checkWeekly = true } = {}) {
+  const dailyCells = Array.from(document.querySelectorAll('.column-daily-habit[data-date]'));
+  const hasDaily = dailyCells.length > 0;
+  const incompleteDailyCells = checkDaily
+    ? dailyCells.filter((cell) => isDailyCellIncomplete(cell))
+    : [];
+  const lockedEmptyDailyCells = checkDaily
+    ? dailyCells.filter((cell) => isDailyCellLocked(cell) && isDailyCellEmptyText(cell))
+    : [];
+
+  const desktopWeeklyLinks = Array.from(document.querySelectorAll('#render-habituation-weekly a.habit-weekly'));
+  const mobileWeeklyLinks = desktopWeeklyLinks.length === 0
+    ? Array.from(document.querySelectorAll('#render-habit-weekly-mobile a.habit-weekly'))
+    : [];
+  const weeklyLinks = desktopWeeklyLinks.length > 0 ? desktopWeeklyLinks : mobileWeeklyLinks;
+  const hasWeeklyTable = Boolean(
+    document.querySelector('#render-habituation-weekly, #render-habit-weekly-mobile')
+  );
+  const incompleteWeeklyCount = checkWeekly ? weeklyLinks.length : 0;
+
+  return {
+    hasDaily,
+    hasWeekly: hasWeeklyTable || weeklyLinks.length > 0,
+    incompleteDailyCount: incompleteDailyCells.length,
+    lockedEmptyDailyCount: lockedEmptyDailyCells.length,
+    incompleteWeeklyCount,
+    isComplete: incompleteDailyCells.length === 0 && incompleteWeeklyCount === 0
+  };
+}
+
+async function fillDaily(speedMode, { onlyIncomplete = true, deferSuccess = true, quietStop = true } = {}) {
+  const prevCheckOnly = checkOnlyIncomplete;
+  checkOnlyIncomplete = onlyIncomplete;
+  try {
+    const dailyCells = document.querySelectorAll('.column-daily-habit[data-date]');
+    if (dailyCells.length === 0) {
+      throw new Error('Tabel jurnal harian tidak ditemukan di halaman ini.');
+    }
+    await jalankanDenganKontrol(speedMode, deferSuccess, quietStop);
+  } finally {
+    checkOnlyIncomplete = prevCheckOnly;
+  }
+}
+
+async function fillWeekly(speedMode, { strict = true } = {}) {
+  const weeklyRoot = document.querySelector('#render-habituation-weekly, #render-habit-weekly-mobile');
+  if (!weeklyRoot) {
+    throw new Error('Tabel jurnal mingguan tidak ditemukan di halaman ini.');
+  }
+  await jalankanMingguanOtomatis(speedMode, strict);
+}
+
+function getSearchableDocuments() {
+  const docs = [document];
+  document.querySelectorAll('iframe').forEach((frame) => {
+    try {
+      if (frame.contentDocument) docs.push(frame.contentDocument);
+    } catch (e) {
+      // Cross-origin iframe diabaikan
+    }
+  });
+  return docs;
+}
+
+function getDailyDatesKey() {
+  return [...new Set(
+    Array.from(document.querySelectorAll('.column-daily-habit[data-date]'))
+      .map((el) => el.getAttribute('data-date'))
+      .filter(Boolean)
+  )].join('|');
+}
+
+function isPageLoading() {
+  const spinner = document.querySelector('.spinner-border:not(.d-none), .loading:not(.d-none), .loading-habit:not(.d-none), [aria-busy="true"]');
+  if (spinner && isVisible(spinner)) return true;
+
+  const weeklyContainer = document.querySelector('#render-habituation-weekly, #render-habit-weekly-mobile');
+  if (weeklyContainer) {
+    const text = (weeklyContainer.textContent || '').trim().toLowerCase();
+    if (/^(memuat|loading|sedang memuat)/.test(text)) return true;
+  }
+  return false;
+}
+
+const JH_WORKFLOW_STATE_KEY = 'jhWorkflowState';
+
+function saveWorkflowState(state) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.set({ [JH_WORKFLOW_STATE_KEY]: state }, () => resolve());
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+function loadWorkflowState() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get([JH_WORKFLOW_STATE_KEY], (result) => {
+        resolve(result ? result[JH_WORKFLOW_STATE_KEY] || null : null);
+      });
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+function clearWorkflowState() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.remove([JH_WORKFLOW_STATE_KEY], () => resolve());
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+function hasWeeklyDomContent() {
+  const weeklyEl = document.querySelector('#render-habituation-weekly, #render-habit-weekly-mobile');
+  if (!weeklyEl) return false;
+  if (weeklyEl.querySelector('tr, a.habit-weekly, [data-habit-id]')) return true;
+  const text = (weeklyEl.textContent || '').replace(/\s+/g, ' ').trim();
+  return text.length > 0 && !/^(memuat|loading|sedang memuat)/i.test(text);
+}
+
+function findStudentSignaturePanel() {
+  const docs = getSearchableDocuments();
+  for (const doc of docs) {
+    const panel = doc.querySelector('#panel-signature-STUDENT');
+    if (panel) {
+      return { doc, panel };
+    }
+  }
+  return null;
+}
+
+function isStudentPanelSigned(panel) {
+  if (!panel) return false;
+  const text = (panel.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return text.includes('telah ditandatangani secara digital');
+}
+
+function hasStudentSignaturePanelReady() {
+  const found = findStudentSignaturePanel();
+  if (!found) {
+    // Fallback jika halaman memakai tombol TTD di luar #panel-signature-STUDENT
+    return Boolean(document.querySelector('.signature-box-button.btn-signature, button.btn-signature'));
+  }
+  const { panel } = found;
+  if (isStudentPanelSigned(panel)) return true;
+  const btn = panel.querySelector('.signature-box-button.btn-signature, button.btn-signature');
+  return Boolean(btn && isVisible(btn));
+}
+
+async function waitForWeekContentReady({ wantDaily = true, wantWeekly = true, wantSignature = false, timeout = 12000 } = {}) {
+  const ready = await waitForCondition(() => {
+    // Catatan: class "loading-dot" tetap ada pada #panel-signature-STUDENT yang sudah TTD,
+    // jadi isPageLoading() tidak menunggu class tersebut hilang.
+    if (isPageLoading()) return false;
+
+    const hasDailyDom = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
+    const hasWeeklyDom = hasWeeklyDomContent();
+    const sigReady = !wantSignature || hasStudentSignaturePanelReady();
+
+    if (wantDaily && wantWeekly) {
+      return hasDailyDom && hasWeeklyDom && sigReady;
+    }
+    if (wantDaily) return hasDailyDom && sigReady;
+    if (wantWeekly) return hasWeeklyDom && sigReady;
+    return sigReady;
+  }, { timeout, interval: 100 });
+
+  return Boolean(ready);
+}
+
+async function goNextWeek({ wantDaily = true, wantWeekly = true, wantSignature = false, timeout = 14000, persistState = null } = {}) {
+  const nextWeekBtn = document.querySelector('#next-week');
+  if (
+    !nextWeekBtn
+    || !isVisible(nextWeekBtn)
+    || nextWeekBtn.disabled
+    || nextWeekBtn.hasAttribute('disabled')
+    || nextWeekBtn.classList.contains('disabled')
+    || nextWeekBtn.getAttribute('aria-disabled') === 'true'
+  ) {
+    diagnosticLog('info', 'Tombol Next Week tidak tersedia atau nonaktif', {
+      found: Boolean(nextWeekBtn),
+      visible: nextWeekBtn ? isVisible(nextWeekBtn) : false
+    });
+    return { moved: false, reason: 'last_week' };
+  }
+
+  const prevSignature = getWeekSignature();
+  const prevDates = getDailyDatesKey();
+  const prevUrl = window.location.href;
+
+  if (persistState) {
+    await saveWorkflowState({
+      ...persistState,
+      lastWeekSignature: prevSignature,
+      updatedAt: Date.now()
+    });
+  }
+
+  diagnosticLog('info', 'Klik Minggu Selanjutnya (#next-week)', {
+    prevDates: prevDates || null,
+    prevUrl
+  });
+  nextWeekBtn.scrollIntoView({ block: 'center', behavior: 'instant' });
+  nextWeekBtn.click();
+
+  const changed = await waitForCondition(() => {
+    if (isPageLoading()) return false;
+    const currentSignature = getWeekSignature();
+    const currentDates = getDailyDatesKey();
+    const urlChanged = window.location.href !== prevUrl;
+    const signatureChanged = currentSignature !== prevSignature;
+    const datesChanged = prevDates && currentDates && currentDates !== prevDates;
+
+    if (!urlChanged && !signatureChanged && !datesChanged) return false;
+
+    const dailyReady = !wantDaily || document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
+    const weeklyReady = !wantWeekly || hasWeeklyDomContent();
+    const sigReady = !wantSignature || hasStudentSignaturePanelReady();
+    return dailyReady && weeklyReady && sigReady;
+  }, { timeout, interval: 120 });
+
+  if (stopProcess) {
+    return { moved: false, reason: 'stopped' };
+  }
+  if (!changed) {
+    diagnosticLog('warn', 'Perpindahan minggu timeout tanpa perubahan konten', { timeout });
+    return { moved: false, reason: 'no_change' };
+  }
+
+  // Tunggu sebentar untuk memastikan render dua-tahap (harian + mingguan + panel TTD) benar-benar stabil
+  await sleep(250);
+  await waitForWeekContentReady({ wantDaily, wantWeekly, wantSignature, timeout: 4000 });
+  diagnosticLog('info', 'Berhasil pindah ke minggu berikutnya', {
+    newDates: getDailyDatesKey() || null,
+    newUrl: window.location.href
+  });
+  return { moved: true };
+}
+
+function getStudentSignatureState() {
+  const panelFound = findStudentSignaturePanel();
+  if (panelFound) {
+    const { panel } = panelFound;
+    if (isStudentPanelSigned(panel)) {
+      diagnosticLog('info', 'Status TTD siswa: SUDAH TTD (#panel-signature-STUDENT)', {
+        status: 'already_signed'
+      });
+      return { status: 'already_signed', button: null };
+    }
+
+    const panelBtn = panel.querySelector('.signature-box-button.btn-signature, button.btn-signature');
+    if (panelBtn && isVisible(panelBtn)) {
+      diagnosticLog('info', 'Status TTD siswa: BELUM TTD (tombol ditemukan di #panel-signature-STUDENT)', {
+        role: panelBtn.getAttribute('data-role') || null,
+        text: (panelBtn.textContent || '').replace(/\s+/g, ' ').trim()
+      });
+      return { status: 'unsigned', button: panelBtn };
+    }
+  }
+
+  const docs = getSearchableDocuments();
+  const allButtons = [];
+  let hasSignedStudentBox = false;
+
+  docs.forEach((doc, docIndex) => {
+    doc.querySelectorAll('.signature-box-button.btn-signature, button.btn-signature').forEach((btn) => {
+      const box = btn.closest('#panel-signature-STUDENT, .signature-box, .card, td, .col, div');
+      const contextText = (box ? box.textContent : btn.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      allButtons.push({
+        btn,
+        docIndex,
+        visible: isVisible(btn),
+        role: (btn.getAttribute('data-role') || '').trim(),
+        text: (btn.textContent || '').replace(/\s+/g, ' ').trim(),
+        contextText
+      });
+    });
+
+    doc.querySelectorAll('#panel-signature-STUDENT, .signature-box, .card').forEach((box) => {
+      const text = (box.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (text.includes('telah ditandatangani secara digital') && (box.id === 'panel-signature-STUDENT' || !/(guru|teacher|orang\s*tua|ortu|parent)/i.test(text))) {
+        hasSignedStudentBox = true;
+      }
+    });
+  });
+
+  if (hasSignedStudentBox) {
+    diagnosticLog('info', 'Status TTD siswa: SUDAH TTD (penanda digital ditemukan)', {
+      status: 'already_signed'
+    });
+    return { status: 'already_signed', button: null };
+  }
+
+  diagnosticLog('info', 'Deteksi tombol TTD pada halaman', {
+    totalButtons: allButtons.length,
+    buttons: allButtons.map((b) => ({
+      role: b.role || null,
+      visible: b.visible,
+      text: b.text
+    }))
+  });
+
+  const visibleButtons = allButtons.filter((b) => b.visible);
+
+  // 1. Prioritas: data-role student/siswa
+  const byRole = visibleButtons.find((b) => /^(student|siswa)$/i.test(b.role));
+  if (byRole) {
+    diagnosticLog('info', 'Memilih tombol TTD berdasarkan data-role siswa', { role: byRole.role });
+    return { status: 'unsigned', button: byRole.btn };
+  }
+
+  // 2. Konteks terdekat menyebut siswa/peserta didik dan bukan guru/orang tua
+  const byContext = visibleButtons.find((b) =>
+    /(siswa|student|peserta didik)/i.test(b.contextText)
+    && !/(guru|teacher|orang\s*tua|ortu|parent)/i.test(b.contextText)
+  );
+  if (byContext) {
+    diagnosticLog('info', 'Memilih tombol TTD berdasarkan konteks siswa', { role: byContext.role || null });
+    return { status: 'unsigned', button: byContext.btn };
+  }
+
+  if (visibleButtons.length === 0) {
+    return { status: 'button_not_found', button: null };
+  }
+
+  // 3. Fallback: tombol Tanda Tangani yang terlihat dan BUKAN milik guru/orang tua
+  const nonTeacherOrParent = visibleButtons.filter((b) =>
+    !/^(teacher|guru|parent|orang_tua)$/i.test(b.role)
+    || /(siswa|student|peserta didik)/i.test(b.contextText)
+  );
+  const candidatePool = nonTeacherOrParent.length > 0 ? nonTeacherOrParent : visibleButtons;
+  const byText = candidatePool.find((b) => /tanda\s*tangani/i.test(b.text)) || candidatePool[0];
+  diagnosticLog('warn', 'Role siswa tidak eksplisit, memakai tombol TTD terlihat', {
+    role: byText.role || null,
+    text: byText.text
+  });
+  return { status: 'unsigned', button: byText.btn };
+}
+
+function findStudentSignatureButton() {
+  return getStudentSignatureState().button;
+}
+
+function findOpenSignatureModal() {
+  const docs = getSearchableDocuments();
+  for (const doc of docs) {
+    const modals = Array.from(doc.querySelectorAll('.modal.show .modal-content, .modal-content'));
+    for (const modal of modals) {
+      if (!isVisible(modal)) continue;
+      const userInput = modal.querySelector('#username-sign-teacher, input[id*="username-sign"], input[name*="username"], input[id*="username"]');
+      const passInput = modal.querySelector('#password-sign-teacher, input[id*="password-sign"], input[type="password"]');
+      const canvas = modal.querySelector('canvas');
+      const saveBtn = modal.querySelector('button.sign-btn, button[type="submit"], .btn-sign');
+      if (saveBtn && ((userInput && passInput && isVisible(userInput) && isVisible(passInput)) || (canvas && isVisible(canvas)))) {
+        return { doc, modal, userInput, passInput, canvas, saveBtn };
+      }
+    }
+  }
+  return null;
+}
+
+function drawCanvasSignatureFallback(canvas) {
+  const rect = canvas.getBoundingClientRect();
+  const startX = rect.left + Math.max(12, rect.width * 0.2);
+  const startY = rect.top + Math.max(12, rect.height * 0.5);
+  const endX = rect.left + Math.max(24, rect.width * 0.7);
+  const endY = rect.top + Math.max(12, rect.height * 0.45);
+
+  const fire = (type, x, y) => {
+    canvas.dispatchEvent(new PointerEvent(type.replace('mouse', 'pointer'), {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: type === 'mouseup' ? 0 : 1
+    }));
+    canvas.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'mouseup' ? 0 : 1
+    }));
+  };
+
+  fire('mousedown', startX, startY);
+  fire('mousemove', (startX + endX) / 2, startY - 8);
+  fire('mousemove', endX, endY);
+  fire('mouseup', endX, endY);
+}
+
+async function signJournal(credentials) {
+  const username = (credentials && (credentials.username || credentials.signatureUsername) || '').trim();
+  const password = (credentials && (credentials.password || credentials.signaturePassword)) || '';
+
+  if (!username || !password) {
+    return {
+      success: false,
+      reason: 'missing_credentials',
+      message: 'Username dan password akun siswa belum diisi.'
+    };
+  }
+
+  const sigState = getStudentSignatureState();
+  if (sigState.status === 'already_signed') {
+    return { success: true, alreadySigned: true };
+  }
+
+  const signTrigger = sigState.button;
+  if (!signTrigger) {
+    return {
+      success: false,
+      reason: 'button_not_found',
+      message: 'Tombol "Tanda Tangani" (.signature-box-button.btn-signature) tidak ditemukan.'
+    };
+  }
+
+  diagnosticLog('info', 'Mengklik tombol Tanda Tangani', {
+    dataRole: signTrigger.getAttribute('data-role') || null
+  });
+  signTrigger.scrollIntoView({ block: 'center', behavior: 'instant' });
+  signTrigger.click();
+
+  const modalContext = await waitForCondition(findOpenSignatureModal, {
+    timeout: 6000,
+    interval: 80
+  });
+
+  if (!modalContext) {
+    return {
+      success: false,
+      reason: 'modal_not_found',
+      message: 'Modal tanda tangan tidak muncul setelah tombol Tanda Tangani diklik.'
+    };
+  }
+
+  const { modal, userInput, passInput, canvas } = modalContext;
+
+  if (userInput && passInput && isVisible(userInput) && isVisible(passInput)) {
+    // Isi di dalam modal yang sedang terbuka menggunakan native setter + focus/input/change/blur
+    userInput.focus();
+    setNativeInputValue(userInput, username);
+    userInput.blur();
+    diagnosticLog('info', 'Mengisi field username TTD: OK');
+
+    passInput.focus();
+    setNativeInputValue(passInput, password);
+    passInput.blur();
+    diagnosticLog('info', 'Mengisi field password TTD: OK');
+  } else if (canvas && isVisible(canvas)) {
+    drawCanvasSignatureFallback(canvas);
+    diagnosticLog('info', 'Menggambar TTD pada canvas modal: OK');
+  }
+
+  const saveSignBtn = await waitForCondition(() => {
+    const btn = modal.querySelector('button.sign-btn#signStudent')
+      || modal.querySelector('button.sign-btn[data-role="STUDENT"]')
+      || modal.querySelector('button.sign-btn')
+      || modal.querySelector('button[type="submit"], .btn-sign');
+    if (!btn || btn.disabled || btn.hasAttribute('disabled')) return null;
+    return btn;
+  }, { timeout: 2500, interval: 80 });
+
+  if (!saveSignBtn) {
+    return {
+      success: false,
+      reason: 'save_button_disabled_or_missing',
+      message: 'Tombol Simpan (button.sign-btn) tidak ditemukan atau tetap nonaktif.'
+    };
+  }
+
+  diagnosticLog('info', 'Mengklik tombol Simpan TTD', {
+    buttonId: saveSignBtn.id || null,
+    dataRole: saveSignBtn.getAttribute('data-role') || null
+  });
+  saveSignBtn.click();
+
+  const outcome = await waitForCondition(() => {
+    const feedbacks = Array.from(modal.querySelectorAll('.invalid-feedback, .alert-danger, .text-danger'));
+    const errorFeedback = feedbacks.find((el) => {
+      const text = (el.textContent || '').trim();
+      return text.length > 0 && (isVisible(el) || el.classList.contains('d-block'));
+    });
+    if (errorFeedback) {
+      return { status: 'invalid', message: errorFeedback.textContent.trim() };
+    }
+
+    const panelFound = findStudentSignaturePanel();
+    if (!isVisible(modal) || (panelFound && isStudentPanelSigned(panelFound.panel))) {
+      return { status: 'saved' };
+    }
+
+    return null;
+  }, { timeout: 10000, interval: 100 });
+
+  // TTD sudah tersimpan tapi modal masih terbuka: tutup supaya tidak menghalangi proses berikutnya
+  if (outcome?.status === 'saved' && isVisible(modal)) {
+    modal.closest('.modal')?.querySelector('[data-dismiss="modal"], .close')?.click();
+    await waitForCondition(() => !isVisible(modal), { timeout: 3000 });
+  }
+
+  if (!outcome) {
+    return {
+      success: false,
+      reason: 'timeout',
+      message: 'Modal tanda tangan tetap terbuka (timeout). Dihentikan tanpa retry agar akun tidak terkunci.'
+    };
+  }
+
+  if (outcome.status === 'invalid') {
+    return {
+      success: false,
+      reason: 'invalid_credentials',
+      message: `Login TTD gagal: ${outcome.message}`
+    };
+  }
+
+  // Verifikasi TTD benar-benar tersimpan di halaman (tunggu teks penanda pada #panel-signature-STUDENT)
+  const verifiedSaved = await waitForCondition(() => {
+    if (isPageLoading()) return false;
+    const panelFound = findStudentSignaturePanel();
+    if (panelFound) {
+      return isStudentPanelSigned(panelFound.panel);
+    }
+    const afterState = getStudentSignatureState();
+    return afterState.status === 'already_signed';
+  }, { timeout: 8000, interval: 120 });
+
+  diagnosticLog(verifiedSaved ? 'info' : 'warn', 'Verifikasi status TTD setelah simpan', {
+    verifiedSaved: Boolean(verifiedSaved)
+  });
+
+  if (!verifiedSaved) {
+    return {
+      success: false,
+      reason: 'verify_failed',
+      message: 'Modal TTD tertutup tetapi teks "Telah ditandatangani secara digital" belum muncul di #panel-signature-STUDENT.'
+    };
+  }
+
+  return { success: true };
+}
+
+async function jalankanWorkflowMingguan({
+  speedMode = 'fast',
+  task = 'daily',
+  mode = 'single',
+  autoSign = false,
+  credentials = {},
+  initialWeekIndex = 0,
+  isResume = false
+} = {}) {
+  // Jika Auto TTD aktif, pastikan harian & mingguan dicek/diisi lengkap sebelum TTD
+  const wantDaily = autoSign || task === 'daily' || task === 'both';
+  const wantWeekly = autoSign || task === 'weekly' || task === 'both';
+  const isAllWeeks = mode === 'all';
+  const maxWeeks = isAllWeeks ? MAX_WEEKS_LIMIT : 1;
+  const maxRetriesPerWeek = 3;
+
+  diagnosticLog('info', isResume ? 'Melanjutkan workflow pengisian setelah reload' : 'Memulai workflow pengisian', {
+    mode,
+    task,
+    speedMode,
+    autoSign,
+    wantDaily,
+    wantWeekly,
+    initialWeekIndex,
+    maxWeeks
+  });
+
+  showFloatingWidget('Jurnal Helper', isResume ? 'Melanjutkan proses pengisian...' : 'Memulai proses pengisian...');
+  if (!isResume) {
+    notifyPopupToast(`Memulai (${mode === 'all' ? 'Semua Minggu' : '1 Minggu'} • ${task})`, 'success');
+  }
+
+  let weekIndex = initialWeekIndex;
+  let signedWeeksCount = 0;
+
+  try {
+    while (weekIndex < maxWeeks && !stopProcess) {
+      const weekNumber = weekIndex + 1;
+      const contentReady = await waitForWeekContentReady({
+        wantDaily,
+        wantWeekly,
+        wantSignature: autoSign,
+        timeout: 12000
+      });
+      if (stopProcess) break;
+
+      const detected = detectTotalWeeksLabel();
+      const weekLabel = detected
+        ? `Minggu ${detected.current}/${detected.total}`
+        : `Minggu ${weekNumber}`;
+
+      if (!contentReady) {
+        throw new Error(`Konten ${weekLabel} gagal dimuat dalam batas waktu. Proses dihentikan agar tidak melewati minggu.`);
+      }
+
+      validateSelectedReligionMode('islam');
+
+      diagnosticLog('info', 'Minggu aktif siap diproses', {
+        weekLabel,
+        weekNumber,
+        dates: getDailyDatesKey() || null
+      });
+
+      notifyPopupProgress({
+        title: autoSign ? 'Auto Isi & TTD' : 'Mengisi Jurnal...',
+        subtitle: `${weekLabel} - Mengecek kelengkapan...`,
+        weekLabel
+      });
+      updateFloatingWidget({
+        title: weekLabel,
+        subtitle: 'Mengecek kelengkapan jurnal...',
+        progress: isAllWeeks ? Math.min(90, (weekNumber / (detected?.total || 12)) * 90) : 20
+      });
+
+      const initialSigState = getStudentSignatureState();
+      const weekAlreadySigned = initialSigState.status === 'already_signed';
+
+      let check = checkJournal({ checkDaily: wantDaily, checkWeekly: wantWeekly });
+      const initialEmptyDaily = check.incompleteDailyCount;
+      const initialEmptyWeekly = check.incompleteWeeklyCount;
+
+      diagnosticLog('info', 'Hasil cek minggu', {
+        weekLabel,
+        weekAlreadySigned,
+        ...check
+      });
+
+      if (wantDaily && wantWeekly && !check.hasDaily && !check.hasWeekly) {
+        throw new Error('Tabel jurnal harian dan mingguan tidak ditemukan di halaman ini.');
+      }
+      if (wantDaily && !check.hasDaily && !wantWeekly) {
+        throw new Error('Tabel jurnal harian tidak ditemukan di halaman ini.');
+      }
+      if (wantWeekly && !check.hasWeekly && !wantDaily) {
+        throw new Error('Tabel jurnal mingguan tidak ditemukan di halaman ini.');
+      }
+
+      if (weekAlreadySigned && check.lockedEmptyDailyCount > 0) {
+        throw new Error(
+          `${weekLabel} sudah ditandatangani, tetapi ada ${check.lockedEmptyDailyCount} entri jurnal kosong yang tidak bisa diedit. Proses dihentikan tanpa menghapus atau membatalkan TTD.`
+        );
+      }
+
+      // Cek hari Senin lebih dulu pada minggu yang belum TTD: jika Senin disabled, langsung stop
+      if (!weekAlreadySigned && wantDaily) {
+        const sortedDates = getSortedDailyDates();
+        if (sortedDates.length > 0 && isDailyDateDisabled(sortedDates[0])) {
+          const { dayName, formattedDate } = formatIndoDayAndDate(sortedDates[0]);
+          throw new UnopenedDateStopError(
+            `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+            { weekLabel, date: sortedDates[0], dayName }
+          );
+        }
+      }
+
+      let retry = 0;
+      while (!check.isComplete && retry < maxRetriesPerWeek && !stopProcess) {
+        retry++;
+        if (wantDaily && check.hasDaily && check.incompleteDailyCount > 0) {
+          notifyPopupProgress({
+            subtitle: `${weekLabel} - Mengisi harian (${check.incompleteDailyCount})...`,
+            weekLabel
+          });
+          updateFloatingWidget({
+            title: weekLabel,
+            subtitle: `Mengisi ${check.incompleteDailyCount} jurnal harian...`
+          });
+          await fillDaily(speedMode, { onlyIncomplete: true, deferSuccess: true, quietStop: true });
+          diagnosticLog('info', 'Hasil isi harian selesai', { weekLabel, attempt: retry });
+        }
+        if (stopProcess) break;
+
+        if (wantWeekly && check.hasWeekly && check.incompleteWeeklyCount > 0) {
+          notifyPopupProgress({
+            subtitle: `${weekLabel} - Mengisi mingguan (${check.incompleteWeeklyCount})...`,
+            weekLabel
+          });
+          updateFloatingWidget({
+            title: weekLabel,
+            subtitle: `Mengisi ${check.incompleteWeeklyCount} jurnal mingguan...`
+          });
+          await fillWeekly(speedMode, { strict: true });
+          diagnosticLog('info', 'Hasil isi mingguan selesai', { weekLabel, attempt: retry });
+        }
+        if (stopProcess) break;
+
+        check = checkJournal({ checkDaily: wantDaily, checkWeekly: wantWeekly });
+        diagnosticLog('info', 'Hasil verifikasi ulang minggu', { weekLabel, attempt: retry, ...check });
+      }
+
+      if (stopProcess) break;
+
+      if (!check.isComplete) {
+        if (weekAlreadySigned) {
+          throw new Error(
+            `${weekLabel} sudah ditandatangani, tetapi jurnal kosong tidak bisa diedit/dilengkapi (tersisa ${check.incompleteDailyCount} harian & ${check.incompleteWeeklyCount} mingguan). Proses dihentikan tanpa menghapus TTD.`
+          );
+        }
+        throw new Error(
+          `Gagal melengkapi ${weekLabel} setelah ${maxRetriesPerWeek} percobaan: tersisa ${check.incompleteDailyCount} harian & ${check.incompleteWeeklyCount} mingguan.`
+        );
+      }
+
+      // Pastikan tidak ada hari yang belum terbuka (disabled) pada minggu yang belum TTD sebelum lanjut ke Auto TTD / Next Week
+      if (!weekAlreadySigned && wantDaily) {
+        const unopenedDate = findUnopenedDailyDate();
+        if (unopenedDate) {
+          const { dayName, formattedDate } = formatIndoDayAndDate(unopenedDate);
+          throw new UnopenedDateStopError(
+            `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+            { weekLabel, date: unopenedDate, dayName }
+          );
+        }
+      }
+
+      const filledDailyCount = Math.max(0, initialEmptyDaily - check.incompleteDailyCount);
+      const filledWeeklyCount = Math.max(0, initialEmptyWeekly - check.incompleteWeeklyCount);
+      diagnosticLog('info', 'Rekap pengisian entri minggu aktif', {
+        weekLabel,
+        filledDailyCount,
+        filledWeeklyCount,
+        totalFilled: filledDailyCount + filledWeeklyCount
+      });
+
+      // Langkah 3: Cek status TTD untuk minggu yang sedang dibuka SEBELUM pindah ke minggu berikutnya
+      if (autoSign) {
+        notifyPopupProgress({
+          title: 'Auto Tanda Tangan',
+          subtitle: `${weekLabel} - Memeriksa status TTD...`,
+          weekLabel
+        });
+        updateFloatingWidget({
+          title: `${weekLabel} • TTD`,
+          subtitle: 'Memeriksa & memproses TTD...'
+        });
+
+        const preSignCheck = checkJournal({ checkDaily: true, checkWeekly: true });
+        if (!preSignCheck.isComplete) {
+          throw new Error(
+            `TTD dibatalkan di ${weekLabel}: masih ada ${preSignCheck.incompleteDailyCount} harian dan ${preSignCheck.incompleteWeeklyCount} mingguan yang belum terisi.`
+          );
+        }
+
+        const currentSigState = getStudentSignatureState();
+        if (currentSigState.status === 'already_signed') {
+          diagnosticLog('info', 'Status TTD minggu aktif: dilewati (sudah TTD)', {
+            weekLabel,
+            ttdAction: 'skipped'
+          });
+        } else {
+          diagnosticLog('info', 'Status TTD minggu aktif: dijalankan', {
+            weekLabel,
+            ttdAction: 'executed'
+          });
+          const signResult = await signJournal(credentials);
+          if (!signResult.success) {
+            throw new Error(`${weekLabel}: ${signResult.message || 'Gagal menyimpan tanda tangan.'}`);
+          }
+
+          if (signResult.alreadySigned) {
+            diagnosticLog('info', 'Status TTD minggu aktif: dilewati (sudah TTD)', {
+              weekLabel,
+              ttdAction: 'skipped'
+            });
+          } else {
+            signedWeeksCount++;
+            diagnosticLog('info', 'TTD siswa berhasil disimpan pada minggu aktif', {
+              weekLabel,
+              ttdAction: 'saved',
+              signedWeeksCount
+            });
+            notifyPopupToast(`${weekLabel} • TTD tersimpan!`, 'success');
+          }
+        }
+      }
+
+      // Mode "single": kerjakan hanya minggu yang sedang dibuka, TANPA klik #next-week
+      if (!isAllWeeks) {
+        diagnosticLog('info', 'Mode single selesai tanpa pindah minggu', { weekLabel });
+        break;
+      }
+
+      if (weekIndex + 1 >= maxWeeks) {
+        diagnosticLog('info', 'Batas maksimal minggu tercapai', { maxWeeks, weekNumber });
+        break;
+      }
+
+      notifyPopupToast(`${weekLabel} selesai • Pindah minggu...`, 'success');
+      notifyPopupProgress({
+        subtitle: `${weekLabel} selesai • Pindah minggu...`,
+        weekLabel
+      });
+      updateFloatingWidget({ title: weekLabel, subtitle: 'Berpindah ke minggu selanjutnya...' });
+
+      const nav = await goNextWeek({
+        wantDaily,
+        wantWeekly,
+        wantSignature: autoSign,
+        persistState: {
+          active: true,
+          action: 'mulai_pengisian',
+          speedMode,
+          task,
+          mode,
+          autoSign,
+          credentials,
+          weekIndex: weekIndex + 1,
+          maxWeeks,
+          startedAt: Date.now()
+        }
+      });
+
+      if (!nav.moved) {
+        diagnosticLog('info', 'Berhenti pindah minggu', { reason: nav.reason, weekNumber });
+        break;
+      }
+
+      weekIndex++;
+    }
+  } finally {
+    await clearWorkflowState();
+  }
+
+  if (stopProcess) {
+    finishFloatingWidget(false, 'Proses dibatalkan', 1200);
+    notifyPopupToast('Proses dihentikan', 'warning');
+    showNeoAlert('Proses dihentikan oleh pengguna.', 'error');
+    return;
+  }
+
+  if (autoSign) {
+    playCompletionSound();
+    finishFloatingWidget(true, 'Jurnal lengkap & TTD berhasil!');
+    notifyPopupToast('Semua minggu lengkap & TTD tersimpan!', 'success');
+    showNeoAlert('Semua jurnal lengkap dan tanda tangan siswa berhasil disimpan!', 'success');
+    return;
+  }
+
+  playCompletionSound();
+  finishFloatingWidget(true, 'Pengisian jurnal selesai!');
+  notifyPopupToast('Jurnal lengkap!', 'success');
+  showNeoAlert('Jurnal selesai diisi dan diverifikasi.', 'success');
+}
+
+async function resumePendingWorkflowIfAny() {
+  const state = await loadWorkflowState();
+  if (!state || !state.active) return;
+
+  const isExpired = !state.updatedAt || (Date.now() - state.updatedAt > 5 * 60 * 1000);
+  if (isExpired) {
+    await clearWorkflowState();
+    return;
+  }
+
+  await clearWorkflowState();
+  startDiagnosticRun('resume_pengisian');
+  let outcome = 'completed';
+
+  try {
+    stopProcess = false;
+    if (state.religionMode === 'kristen') {
+      const religionCfg = await new Promise((resolve) => {
+        chrome.storage.local.get(['christianSettings'], (res) => resolve(res || {}));
+      });
+      await jalankanWorkflowKristen({
+        speedMode: state.speedMode || 'fast',
+        task: state.task || 'daily',
+        mode: state.mode || 'all',
+        autoSign: state.autoSign === true,
+        credentials: state.credentials || {},
+        initialWeekIndex: Number(state.weekIndex) || 0,
+        isResume: true,
+        christianSettings: religionCfg.christianSettings || { daily: {}, weekly: {} }
+      });
+    } else {
+      await jalankanWorkflowMingguan({
+        speedMode: state.speedMode || 'fast',
+        task: state.task || 'daily',
+        mode: state.mode || 'all',
+        autoSign: state.autoSign === true,
+        credentials: state.credentials || {},
+        initialWeekIndex: Number(state.weekIndex) || 0,
+        isResume: true
+      });
+    }
+  } catch (error) {
+    if (error && error.name === 'UnopenedDateStopError') {
+      outcome = 'stopped_unopened_date';
+      const stopMessage = error.message;
+      await clearWorkflowState();
+      diagnosticLog('warn', 'Otomatisasi dihentikan karena tanggal belum terbuka', {
+        message: stopMessage,
+        ...(error.details || {})
+      });
+      notifyPopupToast(stopMessage, 'warning');
+      finishFloatingWidget(false, stopMessage, 5000);
+      showNeoAlert(stopMessage, 'warning');
+      return;
+    }
+    outcome = 'failed';
+    const errorMessage = error && error.message ? error.message : String(error);
+    diagnosticLog('error', 'Gagal melanjutkan workflow setelah reload', { message: errorMessage });
+    notifyPopupToast(errorMessage, 'error');
+    finishFloatingWidget(false, errorMessage, 5000);
+    showNeoAlert(errorMessage || 'Terjadi error saat melanjutkan proses.', 'error');
+  } finally {
+    if (outcome !== 'failed' && stopProcess) outcome = 'stopped';
+    finishDiagnosticRun(outcome);
+    try {
+      chrome.runtime.sendMessage({ action: 'proses_selesai' }, () => void chrome.runtime.lastError);
+    } catch (e) {
+      // Abaikan jika popup tidak terbuka
+    }
+  }
+}
+
+void resumePendingWorkflowIfAny();
+
+
+// ============================================================================
+// MODE AGAMA KRISTEN (TERPISAH DARI MODE AGAMA LAIN)
+// ============================================================================
+
+const CHRISTIAN_DAILY_HABIT_MAP = [
+  {
+    key: 'renunganPagi',
+    deadableId: 'dcd1d6b6-99ea-4db4-9d6a-fe31100f5f5a',
+    aspect: 'SPIRIT',
+    label: 'Renungan Pagi dan Doa Bersama',
+    match: (t) => t.includes('renungan pagi') || t.includes('doa bersama')
+  },
+  {
+    key: 'doaSiang',
+    deadableId: '1bc754fb-db53-4f5c-82c8-b4480a8a40c0',
+    aspect: 'SPIRIT',
+    label: 'Melakukan doa siang hari pribadi',
+    match: (t) => t.includes('doa siang')
+  },
+  {
+    key: 'doaAlkitab',
+    deadableId: '7e03c93b-ec60-4125-8872-7a28248d7d54',
+    aspect: 'SPIRIT',
+    label: 'Melakukan doa dan pembacaan Alkitab',
+    match: (t) => t.includes('pembacaan alkitab') || t.includes('alkitab')
+  },
+  {
+    key: 'tidur',
+    deadableId: 'e113d723-2954-47a2-9b76-fcddcb32bf7f',
+    aspect: 'BODY',
+    label: 'Tidur sebelum pukul 22.00',
+    match: (t) => t.includes('tidur')
+  },
+  {
+    key: 'bangun',
+    deadableId: 'a82dc384-5438-4c6e-990e-eed2e8648514',
+    aspect: 'BODY',
+    label: 'Bangun Sebelum Pukul 05.00',
+    match: (t) => t.includes('bangun')
+  },
+  {
+    key: 'makanSeimbang',
+    deadableId: '20fa6aa2-3a61-40a5-8973-1a4b74ef5bac',
+    aspect: 'BODY',
+    label: 'Makan gizi seimbang (termasuk sayur dan buah)',
+    match: (t) => t.includes('makan') && t.includes('gizi')
+  },
+  {
+    key: 'minumAir',
+    deadableId: 'd39c21c0-cd23-4211-b5be-ee027b4b377d',
+    aspect: 'BODY',
+    label: 'Minum Air Putih 1,5--2L Sehari',
+    match: (t) => t.includes('minum air')
+  },
+  {
+    key: 'grooming',
+    deadableId: '285f4601-afd6-4220-a2e0-d5a814c6ca7c',
+    aspect: 'BODY',
+    label: 'Grooming Diri',
+    match: (t) => t.includes('grooming')
+  },
+  {
+    key: 'berbincangKeluarga',
+    deadableId: '2a21a879-dcff-4f98-82f5-79994e775d80',
+    aspect: 'CITIZENSHIP',
+    label: 'Berbincang dengan Anggota Keluarga',
+    match: (t) => t.includes('berbincang') || t.includes('keluarga')
+  }
+];
+
+const CHRISTIAN_WEEKLY_HABIT_MAP = [
+  {
+    key: 'ibadahGereja',
+    habitId: '3259c7fd-6b4d-4b40-aea3-b5380f23ae1b',
+    label: 'Mengikuti ibadah di gereja',
+    match: (t) => t.includes('ibadah di gereja')
+  },
+  {
+    key: 'catatanKhotbah',
+    habitId: '5f7a8031-e6a8-4320-8a8c-2421cf5075a2',
+    label: 'Mencatat intisari khotbah',
+    match: (t) => t.includes('catatan khotbah') || t.includes('khotbah')
+  },
+  {
+    key: 'aktivitasFisik',
+    habitId: '33396f2a-97f1-4f13-8b1e-27b8cd66ab6c',
+    label: 'Aktivitas Fisik (min. 15 menit)',
+    match: (t) => t.includes('aktivitas fisik')
+  },
+  {
+    key: 'kukuTelingaBercukur',
+    habitId: 'e66a5f41-9619-481d-a023-38a4a2ef46a8',
+    label: 'Kuku, Telinga, dan Bercukur',
+    match: (t) => t.includes('kuku') || t.includes('telinga') || t.includes('bercukur')
+  },
+  {
+    key: 'mencuciBaju',
+    habitId: '90c20cba-34bc-47f8-9978-0debd400fdaa',
+    label: 'Mencuci Baju',
+    match: (t) => t.includes('mencuci baju')
+  },
+  {
+    key: 'membantuMemasak',
+    habitId: '5b96d786-21c4-4ad9-b97b-402cb768374a',
+    label: 'Membantu Memasak',
+    match: (t) => t.includes('membantu memasak') || t.includes('memasak')
+  },
+  {
+    key: 'membersihkanRumah',
+    habitId: '56da8df9-b4c7-4564-aa77-b4a5c9c01bb1',
+    label: 'Membersihkan Rumah',
+    match: (t) => t.includes('membersihkan rumah')
+  }
+];
+
+function getTodayLocalIsoDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getChristianDailyRoot() {
+  const desktop = document.querySelector('#render-habituation');
+  if (desktop && isVisible(desktop) && desktop.querySelector('td.column-daily-habit[data-date]')) {
+    return { root: desktop, layout: 'desktop' };
+  }
+  const mobile = document.querySelector('#render-habit-daily-mobile, #render-habituation-mobile');
+  if (mobile && isVisible(mobile) && mobile.querySelector('[data-date]')) {
+    return { root: mobile, layout: 'mobile' };
+  }
+  if (desktop && desktop.querySelector('td.column-daily-habit[data-date]')) {
+    return { root: desktop, layout: 'desktop-hidden-fallback' };
+  }
+  return { root: null, layout: 'none' };
+}
+
+function getChristianWeeklyRoot() {
+  const desktop = document.querySelector('#render-habituation-weekly');
+  if (desktop && isVisible(desktop)) {
+    return { root: desktop, layout: 'desktop' };
+  }
+  const mobile = document.querySelector('#render-habit-weekly-mobile');
+  if (mobile && isVisible(mobile)) {
+    return { root: mobile, layout: 'mobile' };
+  }
+  if (desktop) return { root: desktop, layout: 'desktop-hidden-fallback' };
+  if (mobile) return { root: mobile, layout: 'mobile-hidden-fallback' };
+  return { root: null, layout: 'none' };
+}
+
+function detectJournalReligionFromPage() {
+  const dailyContainer = document.querySelector('#render-habituation') || getChristianDailyRoot().root;
+  const weeklyContainer = document.querySelector('#render-habituation-weekly') || getChristianWeeklyRoot().root;
+
+  if (!dailyContainer && !weeklyContainer) {
+    return { detected: 'unknown', reason: 'Tabel #render-habituation dan #render-habituation-weekly tidak ditemukan.' };
+  }
+
+  const dailyText = (dailyContainer ? dailyContainer.textContent : '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const weeklyText = (weeklyContainer ? weeklyContainer.textContent : '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const combinedText = `${dailyText} ${weeklyText}`;
+
+  const hasChristian = combinedText.includes('alkitab') || combinedText.includes('ibadah di gereja');
+  const hasIslam = ['salat', 'shalat', 'sholat', "al-qur'an", 'al-quran'].some((term) => combinedText.includes(term));
+
+  if (hasChristian && hasIslam) {
+    return { detected: 'ambiguous', reason: 'Halaman memuat penanda jurnal Islam dan Kristen sekaligus.' };
+  }
+  if (hasChristian) {
+    return { detected: 'kristen', reason: 'Terdeteksi penanda jurnal Kristen ("Alkitab" / "ibadah di gereja").' };
+  }
+  if (hasIslam) {
+    return { detected: 'islam', reason: 'Terdeteksi penanda jurnal Islam ("Salat" / "Sholat" / "Al-Qur\'an").' };
+  }
+  return { detected: 'unknown', reason: 'Tidak ditemukan penanda agama Islam maupun Kristen pada #render-habituation dan #render-habituation-weekly.' };
+}
+
+function validateSelectedReligionMode(selectedMode) {
+  const mode = selectedMode === 'kristen' ? 'kristen' : 'islam';
+  const modeLabel = mode === 'kristen' ? 'Kristen' : 'Islam';
+  const detection = detectJournalReligionFromPage();
+
+  if (detection.detected === 'ambiguous') {
+    throw new Error(`Validasi agama gagal: ${detection.reason}`);
+  }
+  if (detection.detected === 'unknown') {
+    throw new Error(`Validasi agama gagal: ${detection.reason}`);
+  }
+  if (detection.detected !== mode) {
+    const detectedLabel = detection.detected === 'kristen' ? 'Kristen' : 'Islam';
+    throw new Error(`Mode ${modeLabel} tidak sesuai dengan jurnal ${detectedLabel} di halaman ini.`);
+  }
+
+  diagnosticLog('info', 'Validasi kesesuaian mode agama berhasil', {
+    selectedMode: mode,
+    detected: detection.detected
+  });
+}
+
+function validateChristianReligionMode() {
+  validateSelectedReligionMode('kristen');
+}
+
+function createChristianSummary() {
+  return { succeeded: [], skipped: [], failed: [] };
+}
+
+function formatChristianSummary(summary) {
+  if (!summary) return 'Ringkasan: 0 berhasil, 0 dilewati, 0 gagal.';
+  const ok = summary.succeeded.length;
+  const skip = summary.skipped.length;
+  const fail = summary.failed.length;
+  const failDetail = fail > 0
+    ? ` | Gagal: ${summary.failed.map((f) => `${f.habit} (${f.date || 'mingguan'}): ${f.reason}`).join('; ')}`
+    : '';
+  return `Ringkasan: ${ok} berhasil, ${skip} dilewati, ${fail} gagal.${failDetail}`;
+}
+
+function normalizeChristianText(text) {
+  return (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function getChristianDailyHabitName(cell) {
+  const tr = cell ? cell.closest('tr') : null;
+  if (!tr) return '';
+  const td = tr.querySelector('td');
+  return (td ? td.textContent : '').replace(/\s+/g, ' ').trim();
+}
+
+function matchChristianDailyHabitByCell(cell) {
+  if (!cell) return null;
+  const deadableId = (cell.getAttribute('data-deadableid') || '').trim().toLowerCase();
+  const name = getChristianDailyHabitName(cell);
+  const known = CHRISTIAN_DAILY_HABIT_MAP.find((item) => item.deadableId === deadableId)
+    || CHRISTIAN_DAILY_HABIT_MAP.find((item) => item.match(name.toLowerCase()));
+  if (known) return known;
+  return deadableId ? { key: deadableId, deadableId, label: name || deadableId, isNew: true } : null;
+}
+
+function matchChristianWeeklyHabit(habitId, habitName) {
+  const idLower = (habitId || '').trim().toLowerCase();
+  if (idLower) {
+    const byId = CHRISTIAN_WEEKLY_HABIT_MAP.find((item) => item.habitId === idLower);
+    if (byId) return byId;
+  }
+  const lower = (habitName || '').toLowerCase();
+  return CHRISTIAN_WEEKLY_HABIT_MAP.find((item) => item.match(lower)) || null;
+}
+
+function getChristianCellDisplayCaptionText(cell) {
+  if (!cell) return '';
+  const read = (selector) =>
+    (cell.querySelector(selector)?.textContent || '').replace(/\s+/g, ' ').trim();
+
+  const captionText = read('.caption');
+  if (captionText) return captionText;
+
+  // Sama seperti mode Islam: isian bisa tampil di tombol dropdown
+  const buttonText = read('.button-dropdown-caption');
+  if (buttonText && !/^(isi|pilih|belum)\b/i.test(buttonText)) return buttonText;
+
+  const clone = cell.cloneNode(true);
+  clone.querySelectorAll('.dropdown, .dropdown-menu, .loading-habit, .spinner-border').forEach((el) => el.remove());
+  return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function getChristianCellButtonCaptionText(cell) {
+  if (!cell) return '';
+  const el = cell.querySelector('.button-dropdown-caption') || cell.querySelector('.dropdown [data-toggle="dropdown"]');
+  return (el ? el.textContent : '').replace(/\s+/g, ' ').trim();
+}
+
+function isChristianDailyCellEmpty(cell) {
+  if (!cell) return false;
+  const text = normalizeChristianText(getChristianCellDisplayCaptionText(cell));
+  return !text || /^(isi|pilih|belum|-|\+|…|\.{3})$/i.test(text);
+}
+
+function isChristianHabitLoadingVisible() {
+  const loadingEls = Array.from(document.querySelectorAll('.loading-habit, .spinner-border, .loading, [aria-busy="true"]'));
+  return loadingEls.some((el) => !el.classList.contains('d-none') && isVisible(el));
+}
+
+function getVisiblePageErrorText() {
+  const errSelectors = '.swal2-popup .swal2-html-container, .swal2-popup .swal2-title, .alert-danger, .toast-error, .iziToast-message';
+  const visible = Array.from(document.querySelectorAll(errSelectors)).filter((el) => isVisible(el));
+  return visible
+    .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' | ');
+}
+
+function findVisibleDailyEditButton(date, dailyRoot) {
+  if (!date) return null;
+  const selector = `.daily-habit-edit-button[data-date="${date}"]`;
+  const candidates = [];
+  if (dailyRoot) {
+    candidates.push(...Array.from(dailyRoot.querySelectorAll(selector)));
+  }
+  for (const el of document.querySelectorAll(selector)) {
+    if (!candidates.includes(el)) candidates.push(el);
+  }
+  return candidates.find((el) => isVisible(el)) || candidates[0] || null;
+}
+
+function findDailySaveButtonForDate(date, dailyRoot) {
+  if (!date) return null;
+  const selector = `.daily-habit-edit-button[data-date="${date}"]`;
+  const editBtns = [];
+  if (dailyRoot) {
+    editBtns.push(...Array.from(dailyRoot.querySelectorAll(selector)));
+  }
+  for (const el of document.querySelectorAll(selector)) {
+    if (!editBtns.includes(el)) editBtns.push(el);
+  }
+  const candidates = [];
+  for (const btn of editBtns) {
+    const th = btn.closest('th');
+    const saveBtn = th ? th.querySelector('.daily-habit-save-button') : null;
+    if (saveBtn && !candidates.includes(saveBtn)) {
+      candidates.push(saveBtn);
+    }
+  }
+  return candidates.find((el) => !el.classList.contains('d-none') && isVisible(el)) || candidates[0] || null;
+}
+
+function findChristianDailyCell(date, habit) {
+  if (habit && habit.deadableId) {
+    const docById = Array.from(
+      document.querySelectorAll(`#render-habituation td.column-daily-habit[data-deadableid="${habit.deadableId}"][data-date="${date}"]`)
+    );
+    const visibleDocById = docById.find((c) => isVisible(c));
+    if (visibleDocById) return visibleDocById;
+    if (docById.length > 0) return docById[0];
+  }
+
+  const { root: dailyRoot } = getChristianDailyRoot();
+  const searchRoot = dailyRoot || document;
+  const cells = Array.from(searchRoot.querySelectorAll(`td.column-daily-habit[data-date="${date}"]`));
+  const visibleCells = cells.filter((c) => isVisible(c));
+  const pool = visibleCells.length > 0 ? visibleCells : cells;
+  return pool.find((cell) => {
+    const matched = matchChristianDailyHabitByCell(cell);
+    return matched && habit && matched.key === habit.key;
+  }) || null;
+}
+
+function isChristianDateUnopened(date, dailyRoot) {
+  if (!date) return true;
+  if (date > getTodayLocalIsoDate()) return true;
+
+  const editBtn = findVisibleDailyEditButton(date, dailyRoot);
+  if (!editBtn || isElementDisabled(editBtn)) return true;
+
+  const cells = Array.from(dailyRoot.querySelectorAll(`td.column-daily-habit[data-date="${date}"]`));
+  if (cells.length > 0 && cells.every(isDailyCellLocked)) return true;
+
+  return false;
+}
+
+async function fillChristianDailyWeek(christianSettings, { weekLabel, weekAlreadySigned, summary }) {
+  const activeSummary = summary || createChristianSummary();
+  const initialRootInfo = getChristianDailyRoot();
+  if (!initialRootInfo.root) {
+    throw new Error('Tabel jurnal harian (#render-habituation) tidak ditemukan.');
+  }
+
+  const allCells = Array.from(initialRootInfo.root.querySelectorAll('td.column-daily-habit[data-date]'));
+  const dates = [...new Set(allCells.map((c) => c.getAttribute('data-date')).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+
+  if (dates.length === 0) {
+    throw new Error('Tidak ada kolom tanggal jurnal harian pada minggu ini.');
+  }
+
+  const rules = await getCustomRules();
+  const allowedDays = rules.dailyDays.map(Number);
+
+  diagnosticLog('info', 'Memeriksa jurnal harian (Kristen)', {
+    weekLabel,
+    layout: initialRootInfo.layout,
+    dates,
+    allowedDays,
+    checkOnlyIncomplete
+  });
+
+  const firstDayOfWeek = new Date(`${dates[0]}T00:00:00Z`).getUTCDay();
+  if (!weekAlreadySigned && (checkOnlyIncomplete || allowedDays.includes(firstDayOfWeek)) && isChristianDateUnopened(dates[0], initialRootInfo.root)) {
+    const { dayName, formattedDate } = formatIndoDayAndDate(dates[0]);
+    throw new UnopenedDateStopError(
+      `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+      { weekLabel, date: dates[0], dayName }
+    );
+  }
+
+  const dailyAnswers = (christianSettings && christianSettings.daily) || {};
+  let totalFilled = 0;
+
+  for (let d = 0; d < dates.length; d++) {
+    if (stopProcess) break;
+    const date = dates[d];
+    const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (!checkOnlyIncomplete && !allowedDays.includes(dayOfWeek)) {
+      activeSummary.skipped.push({
+        type: 'harian',
+        habit: 'Semua aktivitas',
+        date,
+        reason: 'Hari tidak dipilih di Kustomisasi Aturan'
+      });
+      diagnosticLog('info', 'Tanggal dilewati karena filter hari (ruleDailyDays)', {
+        weekLabel,
+        date,
+        dayOfWeek,
+        allowedDays
+      });
+      continue;
+    }
+
+    const { root: dailyRoot } = getChristianDailyRoot();
+    if (!dailyRoot) {
+      activeSummary.failed.push({ type: 'harian', habit: 'Tabel Harian', date, reason: '#render-habituation tidak ditemukan' });
+      throw new Error(`Tabel #render-habituation hilang pada ${date}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    const cellsForDay = Array.from(dailyRoot.querySelectorAll(`td.column-daily-habit[data-date="${date}"]`));
+
+    if (isChristianDateUnopened(date, dailyRoot)) {
+      const hasEmpty = cellsForDay.some(isChristianDailyCellEmpty);
+      if (!weekAlreadySigned || hasEmpty) {
+        const { dayName, formattedDate } = formatIndoDayAndDate(date);
+        throw new UnopenedDateStopError(
+          `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+          { weekLabel, date, dayName }
+        );
+      }
+      activeSummary.skipped.push({ type: 'harian', habit: 'Semua aktivitas', date, reason: 'Tanggal sudah TTD & terisi lengkap' });
+      continue;
+    }
+
+    const plannedHabits = [];
+    for (const cell of cellsForDay) {
+      const habit = matchChristianDailyHabitByCell(cell);
+      const habitLabel = habit ? habit.label : (getChristianDailyHabitName(cell) || 'tidak diketahui');
+
+      if (isDailyCellLocked(cell)) {
+        activeSummary.skipped.push({ type: 'harian', habit: habitLabel, date, reason: 'Sel terkunci' });
+        continue;
+      }
+      if (!isChristianDailyCellEmpty(cell)) {
+        activeSummary.skipped.push({ type: 'harian', habit: habitLabel, date, reason: 'Sudah terisi' });
+        continue;
+      }
+      if (!habit) {
+        const reason = `Aktivitas "${habitLabel}" belum dikenali (data-deadableid: ${cell.getAttribute('data-deadableid') || '-'})`;
+        activeSummary.failed.push({ type: 'harian', habit: habitLabel, date, reason });
+        throw new Error(`${reason} pada ${date}. ${formatChristianSummary(activeSummary)}`);
+      }
+      const answer = (dailyAnswers[habit.key] || (habit.isNew ? 'Melaksanakan' : '')).trim();
+      if (!answer) {
+        const reason = `Pengaturan jawaban untuk "${habit.label}" belum diisi`;
+        activeSummary.failed.push({ type: 'harian', habit: habit.label, date, reason });
+        throw new Error(`${reason}. Silakan atur di Pengaturan -> tab Kristen. ${formatChristianSummary(activeSummary)}`);
+      }
+      plannedHabits.push({ habit, answer });
+    }
+
+    if (plannedHabits.length === 0) {
+      diagnosticLog('info', 'Semua sel tanggal sudah terisi/dilewati', { weekLabel, date });
+      continue;
+    }
+
+    const editBtn = findVisibleDailyEditButton(date, dailyRoot);
+    if (!editBtn || isElementDisabled(editBtn)) {
+      const { dayName, formattedDate } = formatIndoDayAndDate(date);
+      throw new UnopenedDateStopError(
+        `Berhenti: entri ${dayName}, ${formattedDate}, belum terbuka.`,
+        { weekLabel, date, dayName }
+      );
+    }
+
+    // Masuk mode edit tanggal dengan klik tombol pensil dan tunggu tombol Simpan tampil
+    editBtn.click();
+    const saveReady = await waitForCondition(() => {
+      const { root: liveRoot } = getChristianDailyRoot();
+      const saveBtn = findDailySaveButtonForDate(date, liveRoot);
+      return saveBtn && !saveBtn.classList.contains('d-none') && isVisible(saveBtn) ? saveBtn : null;
+    }, { timeout: 4000, interval: 60 });
+
+    if (!saveReady) {
+      const reason = 'Mode edit tidak aktif (tombol Simpan tidak muncul setelah klik pensil)';
+      activeSummary.failed.push({ type: 'harian', habit: 'Mode Edit Tanggal', date, reason });
+      throw new Error(`${reason} pada ${date}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    const selectedForDate = [];
+
+    for (const { habit, answer } of plannedHabits) {
+      if (stopProcess) break;
+
+      const freshCell = findChristianDailyCell(date, habit);
+      if (!freshCell) {
+        const reason = 'Sel tidak ditemukan di DOM setelah masuk mode edit';
+        activeSummary.failed.push({ type: 'harian', habit: habit.label, date, reason });
+        throw new Error(`${habit.label} (${date}): ${reason}. ${formatChristianSummary(activeSummary)}`);
+      }
+
+      if (!isChristianDailyCellEmpty(freshCell)) {
+        activeSummary.skipped.push({ type: 'harian', habit: habit.label, date, reason: 'Sudah terisi' });
+        continue;
+      }
+
+      // Cek .dropdown: jika masih d-none atau tidak ada, lewati (jangan dipaksa tampil)
+      const dropdownEl = freshCell.querySelector('.dropdown');
+      if (!dropdownEl || dropdownEl.classList.contains('d-none')) {
+        activeSummary.skipped.push({ type: 'harian', habit: habit.label, date, reason: 'Dropdown masih d-none' });
+        diagnosticLog('info', 'Sel dilewati karena .dropdown masih d-none', { weekLabel, date, habit: habit.label });
+        continue;
+      }
+
+      const trigger = dropdownEl.querySelector('[data-toggle="dropdown"]');
+      if (!trigger) {
+        const reason = 'Pemicu [data-toggle="dropdown"] tidak ditemukan di dalam .dropdown';
+        activeSummary.failed.push({ type: 'harian', habit: habit.label, date, reason });
+        throw new Error(`${habit.label} (${date}): ${reason}. ${formatChristianSummary(activeSummary)}`);
+      }
+
+      trigger.click();
+
+      const optionEls = await waitForCondition(() => {
+        const currentCell = findChristianDailyCell(date, habit);
+        if (!currentCell) return null;
+        const localItems = Array.from(
+          currentCell.querySelectorAll('.dropdown-menu .dropdown-item-edit-habit')
+        ).filter((el) => isVisible(el));
+        if (localItems.length > 0) return localItems;
+
+        const openItems = Array.from(
+          document.querySelectorAll('.dropdown-menu.show .dropdown-item-edit-habit')
+        ).filter((el) => isVisible(el));
+        return openItems.length > 0 ? openItems : null;
+      }, { timeout: 3000, interval: 50 });
+
+      if (!optionEls || optionEls.length === 0) {
+        const reason = 'Item .dropdown-item-edit-habit tidak muncul setelah klik dropdown';
+        activeSummary.failed.push({ type: 'harian', habit: habit.label, date, reason });
+        throw new Error(`${habit.label} (${date}): ${reason}. ${formatChristianSummary(activeSummary)}`);
+      }
+
+      const normalizedAnswer = normalizeChristianText(answer);
+      const targetOpt = optionEls.find((el) => normalizeChristianText(el.textContent) === normalizedAnswer);
+      if (!targetOpt && habit.isNew) {
+        trigger.click(); // tutup dropdown
+        activeSummary.skipped.push({ type: 'harian', habit: habit.label, date, reason: 'Opsi aktivitas baru tidak dikenali' });
+        diagnosticLog('warn', 'Aktivitas baru dilewati', { date, habit: habit.label });
+        continue;
+      }
+
+      targetOpt.click();
+
+      // Tunggu teks .button-dropdown-caption berubah sesuai pilihan dan menu menutup
+      const optionApplied = await waitForCondition(() => {
+        const currentCell = findChristianDailyCell(date, habit);
+        if (!currentCell) return false;
+        const btnText = normalizeChristianText(getChristianCellButtonCaptionText(currentCell));
+        const openMenu = currentCell.querySelector('.dropdown-menu.show');
+        return btnText === normalizedAnswer && (!openMenu || !isVisible(openMenu));
+      }, { timeout: 2500, interval: 50 });
+
+      if (!optionApplied) {
+        const currentCell = findChristianDailyCell(date, habit);
+        const actualText = getChristianCellButtonCaptionText(currentCell);
+        const reason = `Pilihan "${answer}" tidak terdaftar pada tombol sel (teks saat ini: "${actualText || '-'}")`;
+        activeSummary.failed.push({ type: 'harian', habit: habit.label, date, reason });
+        throw new Error(`${habit.label} (${date}): ${reason}. ${formatChristianSummary(activeSummary)}`);
+      }
+
+      selectedForDate.push({ habit, answer });
+    }
+
+    if (stopProcess) break;
+
+    if (selectedForDate.length === 0) {
+      diagnosticLog('info', 'Tidak ada sel yang perlu disimpan pada tanggal ini', { weekLabel, date });
+      continue;
+    }
+
+    const { root: rootBeforeSave } = getChristianDailyRoot();
+    const daySaveBtn = findDailySaveButtonForDate(date, rootBeforeSave);
+    if (!daySaveBtn || daySaveBtn.classList.contains('d-none') || !isVisible(daySaveBtn)) {
+      const reason = 'Tombol Simpan (.daily-habit-save-button) tidak ditemukan atau masih tersembunyi';
+      activeSummary.failed.push({ type: 'harian', habit: 'Simpan Tanggal', date, reason });
+      throw new Error(`${reason} pada ${date}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    const beforeSaveHtml = selectedForDate.map(({ habit }) => {
+      const freshCell = findChristianDailyCell(date, habit);
+      return {
+        habit: habit.label,
+        deadableId: habit.deadableId,
+        outerHTML: freshCell ? freshCell.outerHTML : '(tidak ditemukan di DOM)'
+      };
+    });
+    diagnosticLog('info', 'HTML sel sebelum Simpan (Kristen)', { weekLabel, date, cells: beforeSaveHtml });
+
+    daySaveBtn.click();
+
+    // Tahap 1 pasca-Simpan: tunggu loading/spinner hilang & tombol Simpan kembali tertutup
+    const saveFinished = await waitForCondition(() => {
+      if (isPageLoading() || isChristianHabitLoadingVisible()) return false;
+      const { root: liveRoot } = getChristianDailyRoot();
+      if (!liveRoot) return false;
+      const liveSaveBtn = findDailySaveButtonForDate(date, liveRoot);
+      return !liveSaveBtn || liveSaveBtn.classList.contains('d-none') || !isVisible(liveSaveBtn);
+    }, { timeout: 15000, interval: 100 });
+
+    // Tahap 2 pasca-Simpan: query ulang tiap sel dari document dan pastikan indikator terisi muncul
+    const cellsVerified = saveFinished ? await waitForCondition(() => {
+      return selectedForDate.every(({ habit }) => {
+        const freshCell = findChristianDailyCell(date, habit);
+        return freshCell && !isChristianDailyCellEmpty(freshCell);
+      });
+    }, { timeout: 5000, interval: 100 }) : false;
+
+    if (!saveFinished || !cellsVerified) {
+      const pageError = getVisiblePageErrorText();
+      const afterTimeoutHtml = selectedForDate.map(({ habit }) => {
+        const freshCell = findChristianDailyCell(date, habit);
+        return {
+          habit: habit.label,
+          deadableId: habit.deadableId,
+          displayText: getChristianCellDisplayCaptionText(freshCell),
+          isEmpty: !freshCell || isChristianDailyCellEmpty(freshCell),
+          outerHTML: freshCell ? freshCell.outerHTML : '(tidak ditemukan di DOM)'
+        };
+      });
+      diagnosticLog('error', 'HTML sel sesudah timeout Simpan (Kristen)', {
+        weekLabel,
+        date,
+        saveFinished: Boolean(saveFinished),
+        cellsVerified: Boolean(cellsVerified),
+        loadingActive: isPageLoading() || isChristianHabitLoadingVisible(),
+        pageError: pageError || null,
+        cells: afterTimeoutHtml
+      });
+
+      for (const { habit } of selectedForDate) {
+        const freshCell = findChristianDailyCell(date, habit);
+        if (!freshCell || isChristianDailyCellEmpty(freshCell)) {
+          activeSummary.failed.push({
+            type: 'harian',
+            habit: habit.label,
+            date,
+            reason: pageError
+              ? `Gagal simpan (${pageError})`
+              : (!saveFinished ? 'Proses simpan/loading belum selesai (timeout)' : 'Sel masih kosong setelah Simpan')
+          });
+        } else {
+          activeSummary.succeeded.push({
+            type: 'harian',
+            habit: habit.label,
+            date,
+            value: getChristianCellDisplayCaptionText(freshCell)
+          });
+        }
+      }
+      throw new Error(`Gagal menyimpan jurnal harian pada ${date}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    for (const { habit, answer } of selectedForDate) {
+      activeSummary.succeeded.push({ type: 'harian', habit: habit.label, date, value: answer });
+      totalFilled++;
+    }
+
+    diagnosticLog('info', 'Jurnal harian tanggal tersimpan (Kristen)', {
+      weekLabel,
+      date,
+      filledCount: selectedForDate.length
+    });
+  }
+
+  return totalFilled;
+}
+
+async function fillChristianWeeklyWeek(christianSettings, { weekLabel, summary }) {
+  const activeSummary = summary || createChristianSummary();
+  const weeklyAnswers = (christianSettings && christianSettings.weekly) || {};
+  let safetyCounter = 0;
+  const maxItems = 20;
+  let totalFilled = 0;
+
+  while (!stopProcess && safetyCounter < maxItems) {
+    const { root: weeklyRoot } = getChristianWeeklyRoot();
+    if (!weeklyRoot) {
+      throw new Error('Tabel jurnal mingguan (#render-habituation-weekly) tidak ditemukan.');
+    }
+
+    const links = Array.from(weeklyRoot.querySelectorAll('a.habit-weekly')).filter(
+      (a) => isVisible(a) && /isi\s*jurnal/i.test(a.textContent || '')
+    );
+
+    if (links.length === 0) {
+      diagnosticLog('info', 'Tidak ada a.habit-weekly tersisa (Kristen)', { weekLabel });
+      break;
+    }
+
+    const link = links[0];
+    const row = link.closest('tr[data-habit-id], [data-habit-id]');
+    const habitId = (link.getAttribute('data-habit-id') || (row && row.getAttribute('data-habit-id')) || '').trim();
+    const habitName = (row && row.querySelector('td, .habit-name') ? row.querySelector('td, .habit-name').textContent : '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const mapped = matchChristianWeeklyHabit(habitId, habitName)
+      || { key: habitId, habitId, label: habitName || habitId, isNew: true };
+
+    const { defaults } = await getWeeklyRules();
+    const rule = (habitId && weeklyAnswers[habitId])
+      || weeklyAnswers[mapped.key]
+      || Object.values(weeklyAnswers).find((r) => r && normalizeHabitName(r.name) === normalizeHabitName(habitName))
+      || (mapped.isNew ? {
+        status: 'doing',
+        day: defaults.day,
+        witness: defaults.witness,
+        witnessName: defaults.witnessName
+      } : null);
+    if (!rule || !rule.status) {
+      const reason = `Pengaturan untuk "${mapped.label}" belum diisi`;
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${reason} di Pengaturan -> tab Mingguan. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    const normalizedStatus = String(rule.status).toLowerCase();
+    const categoryStatus = (normalizedStatus === 'doing' || normalizedStatus === 'melaksanakan')
+      ? 'doing'
+      : (normalizedStatus === 'no_activity' || normalizedStatus === 'tidak ada kegiatan')
+        ? 'no_activity'
+        : 'undone';
+    const isDoing = categoryStatus === 'doing';
+
+    if (isDoing && rule.witness && rule.witness !== 'PARENT' && !(rule.witnessName || '').trim()) {
+      const reason = 'Nama saksi wajib diisi di Pengaturan -> tab Mingguan';
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    diagnosticLog('info', 'Mengisi kegiatan mingguan (Kristen)', {
+      weekLabel,
+      habitId,
+      activity: mapped.label,
+      status: categoryStatus
+    });
+
+    let modal = null;
+    for (let attempt = 1; attempt <= 3 && !modal && !stopProcess; attempt++) {
+      // Tunggu loading dan sisa modal sebelumnya benar-benar hilang
+      await waitForCondition(
+        () => !isPageLoading() && !document.querySelector('.modal-backdrop'),
+        { timeout: 4000 }
+      );
+      await sleep(800);
+
+      // Ambil ulang link, karena tabel bisa di-render ulang setelah simpan
+      const freshLink = getChristianWeeklyRoot().root?.querySelector(
+        `a.habit-weekly[data-habit-id="${habitId}"]`
+      ) || link;
+      diagnosticLog('info', 'Membuka modal mingguan', { habitId, attempt });
+      freshLink.click();
+
+      modal = await waitForCondition(
+        () => Array.from(document.querySelectorAll('.modal-content')).find(isVisible) || null,
+        { timeout: 4000, interval: 60 }
+      );
+    }
+    if (stopProcess) break;
+    if (!modal) {
+      const reason = 'Modal tidak muncul setelah klik a.habit-weekly';
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    // 1. Pilih status
+    const categoryRadio = await waitForCondition(
+      () => findCategoryRadio(modal, categoryStatus, (habitName || mapped.label).toLowerCase()),
+      { timeout: 2500, interval: 50 }
+    );
+    if (!categoryRadio) {
+      const reason = `Radio status "${categoryStatus}" tidak ditemukan di modal`;
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+    }
+    categoryRadio.click();
+    categoryRadio.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // 2. Pilih hari pelaksanaan (jika ada radio hari)
+    const dayRadios = await waitForCondition(() => {
+      const found = Array.from(modal.querySelectorAll('input[name="dateWeekly"], input[data-date]'));
+      return found.length > 0 ? found : null;
+    }, { timeout: 1500, interval: 50 });
+
+    if (dayRadios && dayRadios.length > 0) {
+      const targetDay = rule.day !== undefined && rule.day !== null ? Number(rule.day) : 0;
+      const targetDayRadio = dayRadios.find((input) => {
+        const dateStr = input.getAttribute('data-date') || input.value;
+        return new Date(`${dateStr}T00:00:00Z`).getUTCDay() === targetDay;
+      }) || dayRadios[0];
+
+      if (targetDayRadio) {
+        const chosenDateStr = (targetDayRadio.getAttribute('data-date') || targetDayRadio.value || '').slice(0, 10);
+        if (isDoing && (isElementDisabled(targetDayRadio) || (/^\d{4}-\d{2}-\d{2}$/.test(chosenDateStr) && chosenDateStr > getTodayLocalIsoDate()))) {
+          const closeBtn = modal.querySelector('.close, [data-dismiss="modal"]');
+          if (closeBtn) closeBtn.click();
+          const { dayName, formattedDate } = formatIndoDayAndDate(chosenDateStr);
+          throw new UnopenedDateStopError(
+            `Berhenti: hari pelaksanaan ${dayName}, ${formattedDate}, untuk "${mapped.label}" belum tiba.`,
+            { weekLabel, date: chosenDateStr, dayName }
+          );
+        }
+        targetDayRadio.click();
+        targetDayRadio.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+
+    // 3. Isi saksi & nama saksi
+    const witnessRule = isDoing
+      ? { witness: rule.witness || 'PARENT', witnessName: rule.witnessName || '' }
+      : { witness: 'PARENT', witnessName: '' };
+    await applyWeeklyWitness(modal, witnessRule);
+
+    // 4. Field khusus Catatan Khotbah bila tampil
+    if (mapped.key === 'catatanKhotbah' && isDoing) {
+      const sermonNoteInput = modal.querySelector('textarea, input[name*="khotbah" i], input[name*="note" i], input[name*="isi" i]');
+      if (sermonNoteInput && isVisible(sermonNoteInput)) {
+        if (!(rule.isiKhotbah || '').trim()) {
+          const reason = 'Isi Catatan Khotbah wajib diisi di Pengaturan';
+          activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+          throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+        }
+        setNativeInputValue(sermonNoteInput, rule.isiKhotbah.trim());
+      }
+      const preacherInput = modal.querySelector('input[name*="pengkhotbah" i], input[name*="preacher" i], input[placeholder*="pengkhotbah" i]');
+      if (preacherInput && isVisible(preacherInput)) {
+        if (!(rule.namaPengkhotbah || '').trim()) {
+          const reason = 'Nama/Tanda Tangan Pengkhotbah wajib diisi di Pengaturan';
+          activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+          throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+        }
+        setNativeInputValue(preacherInput, rule.namaPengkhotbah.trim());
+      }
+    }
+
+    // 5. Klik tombol simpan modal & tunggu modal tertutup sebelum lanjut ke aktivitas berikutnya
+    const saveBtn = modal.querySelector('.create-deed-weekly, .update-deed-weekly, #buttonCreateWeekly, #buttonUpdateWeekly');
+    if (!saveBtn) {
+      const reason = 'Tombol Simpan modal mingguan tidak ditemukan';
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    saveBtn.removeAttribute('disabled');
+    saveBtn.classList.remove('btn-primary-disable');
+    saveBtn.classList.add('btn-primary');
+    saveBtn.click();
+
+    const modalClosed = await waitForCondition(() => {
+      if (isVisible(modal) || isPageLoading() || isChristianHabitLoadingVisible()) return false;
+      const { root: liveWeeklyRoot } = getChristianWeeklyRoot();
+      if (!liveWeeklyRoot) return true;
+      const selector = habitId
+        ? `a.habit-weekly[data-habit-id="${habitId}"], tr[data-habit-id="${habitId}"] a.habit-weekly`
+        : null;
+      if (!selector) return true;
+      const stillPending = Array.from(liveWeeklyRoot.querySelectorAll(selector))
+        .some((a) => isVisible(a) && /isi\s*jurnal/i.test(a.textContent || ''));
+      return !stillPending;
+    }, { timeout: 8000, interval: 80 });
+
+    if (!modalClosed) {
+      const pageError = getVisiblePageErrorText();
+      const reason = pageError ? `Modal tidak tertutup (${pageError})` : 'Modal tidak tertutup setelah klik Simpan';
+      activeSummary.failed.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, reason });
+      throw new Error(`${mapped.label}: ${reason}. ${formatChristianSummary(activeSummary)}`);
+    }
+
+    activeSummary.succeeded.push({ type: 'mingguan', habit: mapped.label, date: weekLabel, value: categoryStatus });
+    totalFilled++;
+    safetyCounter++;
+  }
+
+  return totalFilled;
+}
+
+async function jalankanWorkflowKristen({
+  speedMode = 'fast',
+  task = 'both',
+  mode = 'single',
+  autoSign = false,
+  credentials = {},
+  initialWeekIndex = 0,
+  isResume = false,
+  christianSettings = { daily: {}, weekly: {} }
+} = {}) {
+  const isAllWeeks = mode === 'all';
+  const maxWeeks = isAllWeeks ? MAX_WEEKS_LIMIT : 1;
+  const wantDaily = task === 'daily' || task === 'both' || autoSign;
+  const wantWeekly = task === 'weekly' || task === 'both' || autoSign;
+  const summary = createChristianSummary();
+
+  diagnosticLog('info', isResume ? 'Melanjutkan workflow Kristen setelah reload' : 'Memulai workflow Agama Kristen', {
+    mode,
+    task,
+    speedMode,
+    autoSign,
+    initialWeekIndex,
+    maxWeeks
+  });
+
+  showFloatingWidget('Jurnal Helper (Kristen)', isResume ? 'Melanjutkan proses...' : 'Memulai mode Agama Kristen...');
+
+  let weekIndex = initialWeekIndex;
+
+  try {
+    while (weekIndex < maxWeeks && !stopProcess) {
+      const weekNumber = weekIndex + 1;
+      const ready = await waitForWeekContentReady({
+        wantDaily: true,
+        wantWeekly: true,
+        wantSignature: autoSign,
+        timeout: 12000
+      });
+      if (stopProcess) break;
+
+      const detected = detectTotalWeeksLabel();
+      const weekLabel = detected
+        ? `Minggu ${detected.current}/${detected.total}`
+        : `Minggu ${weekNumber}`;
+
+      if (!ready) {
+        throw new Error(`Konten ${weekLabel} gagal dimuat dalam batas waktu. ${formatChristianSummary(summary)}`);
+      }
+
+      updateFloatingWidget({ title: weekLabel, subtitle: 'Validasi mode Agama Kristen...' });
+      validateChristianReligionMode();
+
+      const sigState = getStudentSignatureState();
+      const weekAlreadySigned = sigState.status === 'already_signed';
+
+      let filledDailyCount = 0;
+      if (wantDaily) {
+        updateFloatingWidget({ title: weekLabel, subtitle: 'Mengisi jurnal harian (Kristen)...' });
+        filledDailyCount = await fillChristianDailyWeek(christianSettings, { weekLabel, weekAlreadySigned, summary });
+      }
+      if (stopProcess) break;
+
+      let filledWeeklyCount = 0;
+      if (wantWeekly) {
+        updateFloatingWidget({ title: weekLabel, subtitle: 'Mengisi jurnal mingguan (Kristen)...' });
+        filledWeeklyCount = await fillChristianWeeklyWeek(christianSettings, { weekLabel, summary });
+      }
+      if (stopProcess) break;
+
+      diagnosticLog('info', 'Rekap pengisian minggu (Kristen)', {
+        weekLabel,
+        filledDailyCount,
+        filledWeeklyCount,
+        summary: formatChristianSummary(summary)
+      });
+
+      if (autoSign) {
+        const currentSigState = getStudentSignatureState();
+        if (currentSigState.status === 'already_signed') {
+          diagnosticLog('info', 'TTD dilewati (sudah ada "Telah ditandatangani secara digital")', {
+            weekLabel,
+            ttdAction: 'skipped'
+          });
+        } else {
+          diagnosticLog('info', 'Menjalankan Auto TTD (Kristen)', { weekLabel, ttdAction: 'executed' });
+          updateFloatingWidget({ title: `${weekLabel} • TTD`, subtitle: 'Menandatangani jurnal...' });
+          const signResult = await signJournal(credentials);
+          if (!signResult.success) {
+            throw new Error(`${weekLabel}: ${signResult.message || 'Gagal menyimpan tanda tangan.'}`);
+          }
+          diagnosticLog('info', 'Auto TTD berhasil & terverifikasi (Kristen)', { weekLabel, ttdAction: 'saved' });
+          notifyPopupToast(`${weekLabel} • TTD tersimpan!`, 'success');
+        }
+      }
+
+      if (!isAllWeeks || weekIndex + 1 >= maxWeeks) {
+        break;
+      }
+
+      updateFloatingWidget({ title: weekLabel, subtitle: 'Berpindah ke minggu selanjutnya...' });
+      const nav = await goNextWeek({
+        wantDaily: true,
+        wantWeekly: true,
+        wantSignature: autoSign,
+        persistState: {
+          active: true,
+          religionMode: 'kristen',
+          action: 'mulai_pengisian',
+          speedMode,
+          task,
+          mode,
+          autoSign,
+          credentials,
+          weekIndex: weekIndex + 1,
+          maxWeeks,
+          startedAt: Date.now()
+        }
+      });
+
+      if (!nav.moved) {
+        diagnosticLog('info', 'Berhenti pindah minggu (Kristen)', { reason: nav.reason, weekNumber });
+        break;
+      }
+
+      weekIndex++;
+    }
+  } finally {
+    await clearWorkflowState();
+  }
+
+  if (stopProcess) {
+    finishFloatingWidget(false, 'Proses dibatalkan', 1200);
+    notifyPopupToast('Proses dihentikan', 'warning');
+    showNeoAlert(`Proses dihentikan oleh pengguna. ${formatChristianSummary(summary)}`, 'error');
+    return;
+  }
+
+  const summaryText = formatChristianSummary(summary);
+  diagnosticLog('info', 'Ringkasan akhir workflow Kristen', {
+    succeeded: summary.succeeded.length,
+    skipped: summary.skipped.length,
+    failed: summary.failed.length,
+    summaryText
+  });
+
+  playCompletionSound();
+  finishFloatingWidget(true, autoSign ? 'Jurnal Kristen lengkap & TTD berhasil!' : 'Jurnal Kristen selesai!');
+  notifyPopupToast(`Jurnal Kristen selesai (${summary.succeeded.length} diisi, ${summary.skipped.length} dilewati)`, 'success');
+  showNeoAlert(`Jurnal Agama Kristen selesai. ${summaryText}`, 'success');
 }

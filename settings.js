@@ -19,6 +19,10 @@ const WITNESS_LABELS = {
 const tahajudSelect = $('tahajudRakaat');
 const dhuhaSelect = $('dhuhaRakaat');
 const shalatHarianSelect = $('shalatHarianStatus');
+const religionModeSelect = $('religionMode');
+const dailyIslamSection = $('dailyIslamSection');
+const dailyChristianSection = $('dailyChristianSection');
+const christianDailyForm = $('christianDailyForm');
 const tahajudDaysHint = $('tahajudDaysHint');
 const btnSave = $('btnSaveSettings');
 const btnBack = $('btnBack');
@@ -88,6 +92,12 @@ function isPuasaHabit(name) {
 }
 
 function getStatusLabel(rule) {
+  if (getCurrentReligionMode() === 'kristen') {
+    if (rule.status === 'doing') return 'Melaksanakan';
+    if (rule.status === 'undone') return 'Tidak melaksanakan';
+    if (rule.status === 'no_activity') return 'Tidak ada kegiatan';
+    return 'Belum dipilih';
+  }
   if (rule.status === 'doing') {
     return isPuasaHabit(rule.name) ? '2 Hari (Senin Kamis)' : 'Mengerjakan';
   }
@@ -207,8 +217,72 @@ function renderManualJournals() {
   });
 }
 
+const CHRISTIAN_WEEKLY_DEFAULTS = [
+  { id: 'ibadahGereja', name: 'Ibadah di Gereja', defaultDay: 0 },
+  { id: 'catatanKhotbah', name: 'Catatan Khotbah', defaultDay: 0 },
+  { id: 'aktivitasFisik', name: 'Aktivitas Fisik', defaultDay: 6 },
+  { id: 'kukuTelingaBercukur', name: 'Kuku/Telinga/Bercukur', defaultDay: 6 },
+  { id: 'mencuciBaju', name: 'Mencuci Baju', defaultDay: 6 },
+  { id: 'membantuMemasak', name: 'Membantu Memasak', defaultDay: 6 },
+  { id: 'membersihkanRumah', name: 'Membersihkan Rumah', defaultDay: 6 }
+];
+
+let christianSettingsState = {
+  daily: {},
+  weekly: {}
+};
+
+function getCurrentReligionMode() {
+  return religionModeSelect && religionModeSelect.value === 'kristen' ? 'kristen' : 'islam';
+}
+
+function applyReligionModeUI(mode) {
+  const isChristian = mode === 'kristen';
+  if (dailyIslamSection) dailyIslamSection.classList.toggle('hide', isChristian);
+  if (dailyChristianSection) dailyChristianSection.classList.toggle('hide', !isChristian);
+}
+
+function syncChristianDailyFromState() {
+  if (!christianDailyForm) return;
+  christianDailyForm.querySelectorAll('select[data-christian-daily]').forEach((select) => {
+    const key = select.dataset.christianDaily;
+    select.value = (christianSettingsState.daily && christianSettingsState.daily[key]) || '';
+  });
+}
+
+function readChristianDailyToState() {
+  const daily = {};
+  if (christianDailyForm) {
+    christianDailyForm.querySelectorAll('select[data-christian-daily]').forEach((select) => {
+      daily[select.dataset.christianDaily] = select.value || '';
+    });
+  }
+  christianSettingsState = {
+    daily,
+    weekly: christianSettingsState.weekly || {}
+  };
+  return christianSettingsState;
+}
+
+if (christianDailyForm) {
+  christianDailyForm.addEventListener('change', () => {
+    readChristianDailyToState();
+    scheduleAutosave();
+  });
+}
+
 function getSettingsToSave() {
+  const mode = getCurrentReligionMode();
+  readChristianDailyToState();
+  if (mode === 'kristen' && weeklyHabits.length > 0) {
+    christianSettingsState.weekly = { ...weeklyRulesState };
+  } else if (mode === 'islam' && (weeklyHabits.length > 0 || Object.keys(savedWeeklyRulesCache).length > 0)) {
+    savedWeeklyRulesCache = { ...weeklyRulesState };
+  }
+
   const settings = {
+    religionMode: mode,
+    christianSettings: christianSettingsState,
     ruleTahajud: tahajudSelect.value,
     ruleDhuha: dhuhaSelect.value,
     ruleTahajudDays: getDayRow(rows.tahajudDays),
@@ -220,8 +294,8 @@ function getSettingsToSave() {
     manualJournals
   };
 
-  if (weeklyHabits.length > 0 || Object.keys(savedWeeklyRulesCache).length > 0) {
-    settings.weeklyHabitRules = weeklyRulesState;
+  if (Object.keys(savedWeeklyRulesCache).length > 0) {
+    settings.weeklyHabitRules = savedWeeklyRulesCache;
   }
   return settings;
 }
@@ -240,6 +314,19 @@ tabs.forEach((tab) => {
   tab.addEventListener('click', () => switchTab(tab.dataset.tab));
 });
 
+const religionModeGroup = document.querySelector('[data-select="religionMode"]')
+  ? initOptionGroup(document.querySelector('[data-select="religionMode"]'), (val) => {
+      // Simpan cache mode sebelumnya sebelum mengganti tampilan
+      if (val === 'kristen') {
+        if (weeklyHabits.length > 0) savedWeeklyRulesCache = { ...weeklyRulesState };
+      } else {
+        if (weeklyHabits.length > 0) christianSettingsState.weekly = { ...weeklyRulesState };
+      }
+      applyReligionModeUI(val);
+      void loadWeeklyHabits();
+      scheduleAutosave();
+    })
+  : null;
 const tahajudGroup = initOptionGroup(
   document.querySelector('[data-select="tahajudRakaat"]'),
   updateTahajudDaysState
@@ -390,6 +477,7 @@ function toggleHabitCard(card) {
 }
 
 function renderWeeklyHabits(habits, savedRules, defaults) {
+  const isChristian = getCurrentReligionMode() === 'kristen';
   weeklyHabits = habits;
   weeklyRulesState = { ...savedRules };
   weeklyHabitList.innerHTML = '';
@@ -398,31 +486,42 @@ function renderWeeklyHabits(habits, savedRules, defaults) {
     const saved = savedRules[habit.id]
       || Object.values(savedRules).find((rule) => normalizeName(rule.name) === normalizeName(habit.name));
 
-    const isFriday = habit.name.toLowerCase().includes('jumat');
-    const isPuasa = isPuasaHabit(habit.name);
+    const isFriday = !isChristian && habit.name.toLowerCase().includes('jumat');
+    const isPuasa = !isChristian && isPuasaHabit(habit.name);
+    const defaultStatus = isChristian ? '' : (defaults.status || 'auto');
     const rule = {
       name: habit.name,
-      status: saved && saved.status ? saved.status : (defaults.status || 'auto'),
+      status: saved && saved.status ? saved.status : defaultStatus,
       day: saved && saved.day !== undefined
         ? Number(saved.day)
-        : (isFriday ? 5 : (defaults.day !== undefined ? Number(defaults.day) : 6)),
+        : (habit.defaultDay !== undefined ? Number(habit.defaultDay) : (isFriday ? 5 : (defaults.day !== undefined ? Number(defaults.day) : 6))),
       witness: saved && saved.witness ? saved.witness : (defaults.witness || 'PARENT'),
       witnessName: saved && saved.witnessName ? saved.witnessName : (defaults.witnessName || '')
     };
 
-    if (!STATUS_LABELS[rule.status]) rule.status = 'auto';
-    if (!isPuasa && rule.status === 'other_choice') rule.status = 'doing';
+    if (isChristian) {
+      if (!['doing', 'undone', 'no_activity', ''].includes(rule.status)) rule.status = '';
+    } else {
+      if (!STATUS_LABELS[rule.status]) rule.status = 'auto';
+      if (!isPuasa && rule.status === 'other_choice') rule.status = 'doing';
+    }
     if (!WITNESS_LABELS[rule.witness]) rule.witness = 'PARENT';
 
     weeklyRulesState[habit.id] = rule;
 
-    const statusButtons = [
-      { value: 'auto', label: '🤖 Otomatis' },
-      { value: 'doing', label: isPuasa ? '🌙 Melaksanakan 2 Hari (Senin Kamis)' : '✅ Mengerjakan' },
-      ...(isPuasa ? [{ value: 'other_choice', label: '1️⃣ Salah Satu Hari' }] : []),
-      { value: 'undone', label: '🚫 Tidak Mengerjakan' },
-      { value: 'no_activity', label: '💤 Tidak Ada Kegiatan' }
-    ];
+    const statusButtons = isChristian
+      ? [
+          { value: 'doing', label: '✅ Melaksanakan' },
+          { value: 'undone', label: '🚫 Tidak melaksanakan' },
+          { value: 'no_activity', label: '💤 Tidak ada kegiatan' }
+        ]
+      : [
+          { value: 'auto', label: '🤖 Otomatis' },
+          { value: 'doing', label: isPuasa ? '🌙 Melaksanakan 2 Hari (Senin Kamis)' : '✅ Mengerjakan' },
+          ...(isPuasa ? [{ value: 'other_choice', label: '1️⃣ Salah Satu Hari' }] : []),
+          { value: 'undone', label: '🚫 Tidak Mengerjakan' },
+          { value: 'no_activity', label: '💤 Tidak Ada Kegiatan' }
+        ];
 
     const card = document.createElement('div');
     card.className = 'habit-card';
@@ -591,11 +690,20 @@ async function loadWeeklyHabits() {
     habits = [];
   }
 
+  const isChristian = getCurrentReligionMode() === 'kristen';
+  const activeSavedRules = isChristian
+    ? (christianSettingsState.weekly || {})
+    : savedWeeklyRulesCache;
+
   if (habits.length === 0) {
-    habits = Object.entries(savedWeeklyRulesCache).map(([id, rule]) => ({
-      id,
-      name: rule.name || 'Habit Mingguan'
-    }));
+    if (isChristian) {
+      habits = CHRISTIAN_WEEKLY_DEFAULTS.map((item) => ({ ...item }));
+    } else {
+      habits = Object.entries(activeSavedRules).map(([id, rule]) => ({
+        id,
+        name: rule.name || 'Habit Mingguan'
+      }));
+    }
   }
 
   if (habits.length === 0) {
@@ -605,11 +713,13 @@ async function loadWeeklyHabits() {
     return;
   }
 
+  weeklyEmpty.classList.add('hide');
+
   weeklyNote.textContent = fromPage
     ? `${habits.length} habit ditemukan. Klik salah satu untuk mengatur.`
-    : `${habits.length} habit tersimpan. Buka halaman jurnal mingguan untuk memuat daftar terbaru.`;
+    : `${habits.length} habit (${isChristian ? 'Kristen' : 'Islam'}) siap diatur.`;
 
-  renderWeeklyHabits(habits, savedWeeklyRulesCache, defaults);
+  renderWeeklyHabits(habits, activeSavedRules, defaults);
   btnReloadHabits.disabled = false;
 }
 
@@ -617,6 +727,7 @@ btnReloadHabits.addEventListener('click', loadWeeklyHabits);
 
 chrome.storage.local.get(
   [
+    'religionMode', 'christianSettings',
     'ruleTahajud', 'ruleDhuha', 'ruleDays',
     'ruleTahajudDays', 'ruleDhuhaDays', 'ruleMengajiDays',
     'ruleShalatHarian', 'ruleShalatHarianDays', 'ruleDailyDays', 'manualJournals'
@@ -624,6 +735,19 @@ chrome.storage.local.get(
   (result) => {
     const legacyDays = result.ruleDays !== undefined ? result.ruleDays : ALL_DAYS;
     const tahajudValue = result.ruleTahajud || 'Tidak';
+    const religionMode = result.religionMode === 'kristen' ? 'kristen' : 'islam';
+
+    if (religionModeGroup) {
+      religionModeGroup.sync(religionMode, false);
+    }
+    applyReligionModeUI(religionMode);
+    christianSettingsState = result.christianSettings && typeof result.christianSettings === 'object'
+      ? {
+          daily: result.christianSettings.daily || {},
+          weekly: result.christianSettings.weekly || {}
+        }
+      : { daily: {}, weekly: {} };
+    syncChristianDailyFromState();
 
     tahajudGroup.sync(tahajudValue, false);
     dhuhaGroup.sync(result.ruleDhuha || '4 Rakaat', false);

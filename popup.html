@@ -448,6 +448,190 @@
         margin-top: 1px;
       }
 
+      .segmented.cols-2 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      /* ---------- Auto TTD card & password eye animation ---------- */
+      .ttd-card {
+        padding: 12px 14px;
+      }
+      .ttd-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .ttd-fields {
+        display: grid;
+        gap: 8px;
+        margin-top: 0;
+        max-height: 0;
+        opacity: 0;
+        overflow: hidden;
+        transform: translateY(-4px);
+        transition:
+          max-height 0.32s ease,
+          opacity 0.24s ease,
+          margin-top 0.24s ease,
+          transform 0.28s var(--ease-bounce);
+      }
+      .ttd-fields.is-open {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 2px dashed rgba(17, 17, 17, 0.2);
+        max-height: 260px;
+        opacity: 1;
+        transform: translateY(0);
+      }
+      .field-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .field-label {
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .field-input {
+        width: 100%;
+        padding: 8px 10px;
+        border: 2.5px solid var(--ink);
+        border-radius: 10px;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 700;
+        outline: none;
+        transition:
+          background 0.2s ease,
+          box-shadow 0.2s ease,
+          transform 0.2s ease;
+      }
+      .field-input:focus {
+        background: var(--white);
+        box-shadow: 3px 3px 0 var(--cyan);
+      }
+      .password-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+      .password-wrap .field-input {
+        padding-right: 38px;
+      }
+      .password-wrap .field-input.type-switching {
+        background: #ecfeff;
+        transform: scale(1.01);
+      }
+      .eye-btn {
+        position: absolute;
+        right: 6px;
+        width: 28px;
+        height: 28px;
+        display: grid;
+        place-items: center;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: var(--white);
+        color: var(--ink);
+        cursor: pointer;
+        padding: 0;
+        transition:
+          background 0.2s ease,
+          transform 0.2s var(--ease-bounce),
+          box-shadow 0.15s ease;
+      }
+      .eye-btn:hover {
+        background: var(--yellow);
+        transform: scale(1.06);
+        box-shadow: 2px 2px 0 var(--ink);
+      }
+      .eye-btn:active {
+        transform: scale(0.94);
+        box-shadow: none;
+      }
+      .eye-btn svg {
+        width: 16px;
+        height: 16px;
+        overflow: visible;
+      }
+      .eye-btn .eye-pupil {
+        transition:
+          transform 0.25s var(--ease-bounce),
+          opacity 0.2s ease;
+        transform-origin: center;
+      }
+      .eye-btn .eye-lid {
+        transition: transform 0.25s ease;
+        transform-origin: center;
+      }
+      .eye-btn .eye-slash {
+        stroke-dasharray: 24;
+        stroke-dashoffset: 0;
+        transition:
+          stroke-dashoffset 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+          opacity 0.2s ease;
+      }
+      .eye-btn.is-visible {
+        background: var(--cyan);
+      }
+      .eye-btn.is-visible .eye-slash {
+        stroke-dashoffset: 24;
+        opacity: 0;
+      }
+      .eye-btn.is-visible .eye-pupil {
+        transform: scale(1.15);
+      }
+      .remember-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+        margin-top: 2px;
+      }
+      .remember-row input {
+        width: 14px;
+        height: 14px;
+        accent-color: var(--ink);
+        cursor: pointer;
+      }
+      .ttd-warn {
+        font-size: 9.5px;
+        font-weight: 700;
+        color: #92400e;
+        background: #fef3c7;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        padding: 6px 8px;
+        line-height: 1.35;
+      }
+      .btn-both {
+        background: var(--green);
+        color: var(--ink);
+        animation-delay: 0.27s;
+      }
+      .running-week-badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border: 2px solid var(--ink);
+        border-radius: 999px;
+        background: var(--yellow);
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: 0.3px;
+      }
+
       /* ---------- Site note ---------- */
       .site-note {
         display: flex;
@@ -805,16 +989,83 @@
         </select>
       </section>
 
-      <label class="card toggle-card hide" id="autoNextCard">
-        <span class="tc-text">
-          <span class="tc-title">Auto Lintas Minggu</span>
-          <span class="tc-sub">Lanjut ke minggu berikutnya otomatis</span>
-        </span>
-        <span class="switch">
-          <input type="checkbox" id="autoNextWeek" />
-          <span class="slider"></span>
-        </span>
-      </label>
+      <section class="card">
+        <div class="card-head">
+          <span>Mode Pengerjaan</span>
+          <span class="hint" id="modeHint">1 MINGGU</span>
+        </div>
+        <div
+          class="segmented cols-2"
+          id="modeSegmented"
+          role="group"
+          aria-label="Pilih mode pengerjaan"
+        >
+          <button type="button" data-mode="single" class="active">
+            <span class="ico">📆</span><span>1 Minggu Ini</span>
+          </button>
+          <button type="button" data-mode="all">
+            <span class="ico">🔁</span><span>Semua Minggu</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card ttd-card" id="autoSignCard">
+        <label class="ttd-header" for="autoSignToggle">
+          <span class="tc-text">
+            <span class="tc-title">Auto TTD (Siswa)</span>
+            <span class="tc-sub">Cek semua minggu, isi, lalu tanda tangani</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="autoSignToggle" />
+            <span class="slider"></span>
+          </span>
+        </label>
+        <div class="ttd-fields" id="ttdFields">
+          <div class="field-group">
+            <label class="field-label" for="sigUsername">Username Siswa</label>
+            <input
+              type="text"
+              id="sigUsername"
+              class="field-input"
+              placeholder="Masukkan username akun siswa"
+              autocomplete="off"
+            />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sigPassword">Password Siswa</label>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="sigPassword"
+                class="field-input"
+                placeholder="Masukkan password akun siswa"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                id="btnTogglePassword"
+                class="eye-btn"
+                title="Tampilkan / sembunyikan password"
+                aria-label="Tampilkan atau sembunyikan password"
+                aria-pressed="false"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path class="eye-lid" d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+                  <circle class="eye-pupil" cx="12" cy="12" r="2.8" />
+                  <line class="eye-slash" x1="4" y1="20" x2="20" y2="4" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <label class="remember-row" for="rememberCredentials">
+            <input type="checkbox" id="rememberCredentials" />
+            <span>Ingat saya (simpan di storage lokal)</span>
+          </label>
+          <div class="ttd-warn">
+            ⚠️ TTD bersifat permanen. Semua jurnal akan dicek &amp; diisi lengkap sebelum disimpan.
+          </div>
+        </div>
+      </section>
 
       <div class="site-note hide" id="siteNote">
         <span>⚠️</span>
@@ -831,8 +1082,8 @@
         <button id="btnMulaiMingguan" class="btn btn-secondary">
           <span class="ico">📅</span> Jurnal Mingguan
         </button>
-        <button id="btnAutoLintasMinggu" class="btn btn-accent hide">
-          <span class="ico">⚡</span> Jalankan Auto Lintas Minggu
+        <button id="btnMulaiKeduanya" class="btn btn-both">
+          <span class="ico">⚡</span> Isi Harian + Mingguan
         </button>
         <button id="btnSettings" class="btn btn-ghost">
           <span class="ico">⚙️</span> Kustomisasi Aturan
@@ -841,9 +1092,10 @@
 
       <div class="running hide" id="runningPanel">
         <div class="spinner"></div>
+        <span class="running-week-badge hide" id="runningWeekBadge">Minggu 1</span>
         <div class="running-text">
-          <p>Sedang mengisi jurnal...</p>
-          <span>Jangan tutup atau refresh halaman</span>
+          <p id="runningTitle">Sedang mengisi jurnal...</p>
+          <span id="runningSub">Jangan tutup atau refresh halaman</span>
         </div>
         <div class="progress"><div class="progress-bar"></div></div>
         <button id="btnStop" class="btn btn-danger">
