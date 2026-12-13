@@ -868,6 +868,24 @@
         <div class="sparkle">✨</div>
       </header>
 
+      <section class="card" style="margin-bottom: 12px;">
+        <div class="card-title">
+          <span class="badge-ico">🧭</span> Mode Agama
+        </div>
+        <div class="option-grid" data-select="religionMode">
+          <button type="button" class="option is-selected" data-value="islam">
+            Islam
+          </button>
+          <button type="button" class="option" data-value="kristen">
+            Kristen
+          </button>
+        </div>
+        <input type="hidden" id="religionMode" value="islam" />
+        <p class="card-hint">
+          Pilih "Kristen" untuk memakai pengaturan &amp; validasi jurnal Agama Kristen.
+        </p>
+      </section>
+
       <div class="tabs" id="settingsTabs" data-active="daily" role="tablist">
         <button
           type="button"
@@ -920,6 +938,7 @@
           </div>
         </section>
 
+        <div id="dailyIslamSection">
         <section class="card">
           <div class="card-title">
             <span class="badge-ico">🌙</span> Shalat Malam / Tahajud
@@ -1074,6 +1093,83 @@
             Melaksanakan".
           </p>
         </section>
+        </div>
+
+        <div id="dailyChristianSection" class="hide">
+          <section class="card">
+            <div class="card-title">
+              <span class="badge-ico">📖</span> Jawaban Harian (Agama Kristen)
+            </div>
+            <p class="card-hint" style="margin-bottom: 10px;">
+              Pilih jawaban untuk setiap kebiasaan. Jika ada yang belum dipilih, otomatisasi akan berhenti dan meminta Anda mengisinya.
+            </p>
+            <div class="manual-form" id="christianDailyForm">
+              <label>Tidur
+                <select data-christian-daily="tidur">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Sebelum pukul 22.00">Sebelum pukul 22.00</option>
+                  <option value="Setelah pukul 22.00">Setelah pukul 22.00</option>
+                </select>
+              </label>
+              <label>Bangun
+                <select data-christian-daily="bangun">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Sebelum pukul 05.00">Sebelum pukul 05.00</option>
+                  <option value="Setelah pukul 05.00">Setelah pukul 05.00</option>
+                </select>
+              </label>
+              <label>Renungan Pagi dan Doa Bersama
+                <select data-christian-daily="renunganPagi">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Doa Siang
+                <select data-christian-daily="doaSiang">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Doa dan Pembacaan Alkitab
+                <select data-christian-daily="doaAlkitab">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Makan Gizi Seimbang
+                <select data-christian-daily="makanSeimbang">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Minum Air
+                <select data-christian-daily="minumAir">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Grooming
+                <select data-christian-daily="grooming">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+              <label>Berbincang dengan Keluarga
+                <select data-christian-daily="berbincangKeluarga">
+                  <option value="">-- Pilih jawaban --</option>
+                  <option value="Melaksanakan">Melaksanakan</option>
+                  <option value="Tidak melaksanakan">Tidak melaksanakan</option>
+                </select>
+              </label>
+            </div>
+          </section>
+        </div>
       </div>
 
       <div class="tab-panel hide" id="panel-weekly">
