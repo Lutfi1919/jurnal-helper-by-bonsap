@@ -408,3 +408,195 @@ function resetButtons() {
   actions.classList.remove('hide');
   updateButtonVisibility(settings.extensionActive);
 }
+
+// === FITUR: LOMPAT MINGGU ===
+const jumpWeekInput = $('jumpWeekInput');
+const btnJumpWeek = $('btnJumpWeek');
+const jumpWeekStatus = $('jumpWeekStatus');
+const jumpWeekCurrentHint = $('jumpWeekCurrentHint');
+
+let isJumpingWeekUi = false;
+
+function setJumpWeekStatus(message = '', type = 'info') {
+  if (!jumpWeekStatus) return;
+  jumpWeekStatus.textContent = message;
+  jumpWeekStatus.classList.remove('is-error', 'is-success');
+  if (type === 'error') jumpWeekStatus.classList.add('is-error');
+  if (type === 'success') jumpWeekStatus.classList.add('is-success');
+}
+
+function setJumpWeekDisabled(disabled) {
+  if (btnJumpWeek) btnJumpWeek.disabled = Boolean(disabled);
+  if (jumpWeekInput) jumpWeekInput.disabled = Boolean(disabled);
+}
+
+function setJumpWeekRunningUI(running) {
+  isJumpingWeekUi = Boolean(running);
+  if (jumpWeekInput) jumpWeekInput.disabled = running || !settings.extensionActive;
+  if (btnJumpWeek) {
+    btnJumpWeek.disabled = !running && !settings.extensionActive;
+    btnJumpWeek.textContent = running ? 'Stop' : 'Go';
+    btnJumpWeek.classList.toggle('is-stopping', running);
+  }
+}
+
+async function refreshCurrentWeekHint() {
+  if (!jumpWeekCurrentHint) return null;
+  const tab = await getTargetTab();
+  if (!tab || !tab.url || !tab.url.includes('app.kejar.id')) {
+    jumpWeekCurrentHint.textContent = 'Minggu: -';
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tab.id, { action: 'get_current_week' }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.ok || !res.currentWeek) {
+        jumpWeekCurrentHint.textContent = 'Minggu: ?';
+        resolve(null);
+        return;
+      }
+      const label = res.totalWeeks
+        ? `Minggu ${res.currentWeek}/${res.totalWeeks}`
+        : `Minggu ${res.currentWeek}`;
+      jumpWeekCurrentHint.textContent = label;
+      if (jumpWeekInput && res.totalWeeks) {
+        jumpWeekInput.max = String(res.totalWeeks);
+      }
+      resolve(res);
+    });
+  });
+}
+
+async function handleStopJumpWeek() {
+  if (btnJumpWeek) btnJumpWeek.disabled = true;
+  setJumpWeekStatus('Menghentikan proses loncat...');
+
+  const tab = await getTargetTab();
+  if (!tab || !tab.url || !tab.url.includes('app.kejar.id')) {
+    setJumpWeekRunningUI(false);
+    setJumpWeekStatus('Proses loncat dihentikan.', 'error');
+    return;
+  }
+
+  chrome.tabs.sendMessage(tab.id, { action: 'stop_jump_week' }, () => {
+    if (chrome.runtime.lastError) {
+      chrome.storage.local.remove(['jhJumpWeekState']);
+      setJumpWeekRunningUI(false);
+      setJumpWeekStatus('Proses loncat dihentikan.', 'error');
+    }
+  });
+}
+
+async function handleJumpWeekClick() {
+  if (isJumpingWeekUi) {
+    await handleStopJumpWeek();
+    return;
+  }
+
+  if (!settings.extensionActive) {
+    setJumpWeekStatus('Ekstensi sedang nonaktif.', 'error');
+    showToast('Aktifkan ekstensi terlebih dahulu', 'warning');
+    return;
+  }
+
+  const rawValue = (jumpWeekInput?.value || '').trim();
+  const targetWeek = Number(rawValue);
+  if (!rawValue || !Number.isInteger(targetWeek) || targetWeek < 1) {
+    setJumpWeekStatus('Masukkan nomor minggu yang valid (minimal 1).', 'error');
+    jumpWeekInput?.focus();
+    return;
+  }
+
+  const tab = await getTargetTab();
+  if (!tab || !tab.url || !tab.url.includes('app.kejar.id')) {
+    siteNote.classList.remove('hide');
+    setJumpWeekStatus('Buka halaman app.kejar.id dulu.', 'error');
+    showToast('Buka halaman app.kejar.id dulu!', 'error');
+    return;
+  }
+
+  setJumpWeekRunningUI(true);
+  setJumpWeekStatus(`Menuju minggu ${targetWeek}...`);
+
+  chrome.tabs.sendMessage(
+    tab.id,
+    { action: 'jump_to_week', targetWeek },
+    (response) => {
+      if (chrome.runtime.lastError) {
+        setJumpWeekRunningUI(false);
+        setJumpWeekStatus('Gagal terhubung ke halaman. Refresh (F5) lalu coba lagi.', 'error');
+        showToast('Gagal terhubung. Refresh halaman (F5).', 'error');
+        return;
+      }
+      if (response && response.status === 'rejected') {
+        setJumpWeekRunningUI(false);
+        setJumpWeekStatus(response.message || 'Permintaan ditolak.', 'error');
+      }
+    }
+  );
+}
+
+if (btnJumpWeek) {
+  btnJumpWeek.addEventListener('click', () => void handleJumpWeekClick());
+}
+
+if (jumpWeekInput) {
+  jumpWeekInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void handleJumpWeekClick();
+    }
+  });
+}
+
+if (toggle) {
+  toggle.addEventListener('change', () => {
+    if (!isJumpingWeekUi) {
+      setJumpWeekDisabled(!toggle.checked);
+    }
+  });
+}
+
+chrome.runtime.onMessage.addListener((request) => {
+  if (!request || !request.action) return;
+
+  if (request.action === 'jump_week_progress') {
+    if (!isJumpingWeekUi) setJumpWeekRunningUI(true);
+    setJumpWeekStatus(request.message || 'Memproses perpindahan minggu...');
+    if (request.currentWeek && jumpWeekCurrentHint) {
+      jumpWeekCurrentHint.textContent = request.totalWeeks
+        ? `Minggu ${request.currentWeek}/${request.totalWeeks}`
+        : `Minggu ${request.currentWeek}`;
+    }
+  } else if (request.action === 'jump_week_done') {
+    setJumpWeekRunningUI(false);
+    setJumpWeekStatus(request.message || 'Selesai.', request.ok ? 'success' : 'error');
+    if (request.currentWeek && jumpWeekCurrentHint) {
+      jumpWeekCurrentHint.textContent = request.totalWeeks
+        ? `Minggu ${request.currentWeek}/${request.totalWeeks}`
+        : `Minggu ${request.currentWeek}`;
+    }
+    if (request.message) {
+      showToast(request.message, request.ok ? 'success' : 'error');
+    }
+  }
+});
+
+chrome.storage.local.get(['extensionActive', 'jhJumpWeekState'], (res) => {
+  const active = res.extensionActive !== false;
+  const pendingJump = res.jhJumpWeekState;
+  const isJumpActive = Boolean(
+    pendingJump
+    && pendingJump.active
+    && pendingJump.updatedAt
+    && (Date.now() - pendingJump.updatedAt <= 2 * 60 * 1000)
+  );
+  if (isJumpActive) {
+    setJumpWeekRunningUI(true);
+    setJumpWeekStatus(`Menuju minggu ${pendingJump.targetWeek}...`);
+  } else {
+    setJumpWeekRunningUI(false);
+    setJumpWeekDisabled(!active);
+  }
+});
+void refreshCurrentWeekHint();

@@ -918,6 +918,53 @@
           transition-duration: 0.001ms !important;
         }
       }
+      /* === FITUR: LOMPAT MINGGU === */
+      .jump-week-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .jump-week-input {
+        flex: 1;
+        min-width: 0;
+        padding: 9px 10px;
+      }
+      .btn-jump-go {
+        width: auto;
+        min-width: 72px;
+        padding: 9px 14px;
+        background: var(--cyan);
+        color: var(--ink);
+        flex-shrink: 0;
+      }
+      .btn-jump-go:hover:not(:disabled) {
+        transform: translate(-1px, -1px);
+        box-shadow: 4px 4px 0 var(--ink);
+      }
+      .btn-jump-go.is-stopping {
+        background: var(--red);
+        color: #fff;
+      }
+      .btn-jump-go:disabled,
+      .jump-week-input:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        transform: none;
+      }
+      .jump-week-status {
+        margin-top: 7px;
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 1.35;
+        color: var(--muted);
+        min-height: 14px;
+      }
+      .jump-week-status.is-error {
+        color: #c62828;
+      }
+      .jump-week-status.is-success {
+        color: #157347;
+      }
     </style>
   </head>
   <body>
@@ -1007,6 +1054,29 @@
             <span class="ico">🔁</span><span>Semua Minggu</span>
           </button>
         </div>
+      </section>
+
+      <!-- === FITUR: LOMPAT MINGGU === -->
+      <section class="card" id="jumpWeekCard">
+        <div class="card-head">
+          <span>Loncat ke Minggu</span>
+          <span class="hint" id="jumpWeekCurrentHint">Minggu: -</span>
+        </div>
+        <div class="jump-week-row">
+          <input
+            type="number"
+            id="jumpWeekInput"
+            class="field-input jump-week-input"
+            min="1"
+            step="1"
+            placeholder="Nomor minggu (misal: 1)"
+            aria-label="Nomor minggu tujuan"
+          />
+          <button type="button" id="btnJumpWeek" class="btn btn-jump-go">
+            Go
+          </button>
+        </div>
+        <div id="jumpWeekStatus" class="jump-week-status" aria-live="polite"></div>
       </section>
 
       <section class="card ttd-card" id="autoSignCard">

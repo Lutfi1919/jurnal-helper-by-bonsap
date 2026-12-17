@@ -3680,3 +3680,410 @@ async function jalankanWorkflowKristen({
   notifyPopupToast(`Jurnal Kristen selesai (${summary.succeeded.length} diisi, ${summary.skipped.length} dilewati)`, 'success');
   showNeoAlert(`Jurnal Agama Kristen selesai. ${summaryText}`, 'success');
 }
+
+// === FITUR: LOMPAT MINGGU ===
+// Asumsi selector tombol minggu sebelumnya (ubah urutan/nilai jika DOM kejar.id berbeda)
+const JUMP_WEEK_PREV_SELECTORS = [
+  '#previous-week',
+  '#prev-week',
+  'button[data-direction="prev"]',
+  'a[data-direction="prev"]'
+];
+const JUMP_WEEK_NEXT_SELECTORS = ['#next-week'];
+
+let isJumpingWeek = false;
+
+function findJumpWeekButton(direction) {
+  const selectors = direction === 'prev' ? JUMP_WEEK_PREV_SELECTORS : JUMP_WEEK_NEXT_SELECTORS;
+  for (const selector of selectors) {
+    const el = document.querySelector(selector);
+    if (el && isVisible(el)) return el;
+  }
+  return null;
+}
+
+function getCurrentWeekInfoForJump() {
+  // 1. Cek elemen khas kejar.id: <span id="current-meb">MEB  16</span>
+  const mebEl = document.querySelector('#current-meb');
+  if (mebEl && isVisible(mebEl)) {
+    const mebText = (mebEl.textContent || '').replace(/\s+/g, ' ').trim();
+    const mebMatch = mebText.match(/(?:meb|minggu|pekan|week)?\s*(?:ke-?)?\s*(\d+)/i);
+    if (mebMatch) {
+      const weekNum = Number(mebMatch[1]);
+      if (Number.isInteger(weekNum) && weekNum >= 1) {
+        return { currentWeek: weekNum, totalWeeks: null };
+      }
+    }
+  }
+
+  // 2. Gunakan helper yang sudah ada jika format teks "Minggu X / Y" atau "Minggu X dari Y"
+  const detected = detectTotalWeeksLabel();
+  if (detected && Number.isInteger(detected.current) && detected.current >= 1) {
+    return {
+      currentWeek: detected.current,
+      totalWeeks: Number.isInteger(detected.total) && detected.total >= 1 ? detected.total : null
+    };
+  }
+
+  // 3. Fallback: cari teks "MEB <angka>" atau "Minggu <angka>" tanpa total
+  const candidates = Array.from(
+    document.querySelectorAll('#week-title, .week-title, .journal-week-title, h1, h2, h3, h4, h5, .font-25, .font-17, .font-15, .badge, span')
+  );
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const match = text.match(/(?:meb|minggu|pekan|week)\s*(?:ke-?)?\s*(\d+)/i);
+    if (match) {
+      const weekNum = Number(match[1]);
+      if (Number.isInteger(weekNum) && weekNum >= 1) {
+        return { currentWeek: weekNum, totalWeeks: null };
+      }
+    }
+  }
+
+  // 4. Fallback terakhir: cek query parameter URL (?week= atau ?minggu=)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlWeek = Number(params.get('week') || params.get('minggu'));
+    if (Number.isInteger(urlWeek) && urlWeek >= 1) {
+      return { currentWeek: urlWeek, totalWeeks: null };
+    }
+  } catch (err) {
+    // Abaikan jika URLSearchParams gagal
+  }
+
+  return null;
+}
+
+function tryBuildDirectWeekUrl(targetWeek) {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('week')) {
+      url.searchParams.set('week', String(targetWeek));
+      return url.toString();
+    }
+    if (url.searchParams.has('minggu')) {
+      url.searchParams.set('minggu', String(targetWeek));
+      return url.toString();
+    }
+  } catch (err) {
+    return null;
+  }
+  return null;
+}
+
+function sendJumpWeekMessage(payload) {
+  try {
+    chrome.runtime.sendMessage(payload, () => void chrome.runtime.lastError);
+  } catch (err) {
+    // Abaikan jika popup sudah ditutup
+  }
+}
+
+const JH_JUMP_WEEK_STATE_KEY = 'jhJumpWeekState';
+
+function saveJumpWeekState(state) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.set({ [JH_JUMP_WEEK_STATE_KEY]: state }, () => resolve());
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+function loadJumpWeekState() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get([JH_JUMP_WEEK_STATE_KEY], (result) => {
+        resolve(result ? result[JH_JUMP_WEEK_STATE_KEY] || null : null);
+      });
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+function clearJumpWeekState() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.remove([JH_JUMP_WEEK_STATE_KEY], () => resolve());
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+async function stepJumpOneWeek(direction, previousWeekNum) {
+  // Tunggu sebentar jika tombol sedang di-render ulang atau disabled sementara setelah klik sebelumnya
+  const readyBtn = await waitForCondition(() => {
+    const candidate = findJumpWeekButton(direction);
+    return candidate && !isElementDisabled(candidate) ? candidate : null;
+  }, { timeout: 4000, interval: 100, observeDom: true });
+
+  const btn = readyBtn || findJumpWeekButton(direction);
+  if (!btn || isElementDisabled(btn)) {
+    return {
+      moved: false,
+      reason: !btn ? 'button_not_found' : 'button_disabled'
+    };
+  }
+
+  const prevSignature = getWeekSignature();
+  const prevDates = getDailyDatesKey();
+  const prevUrl = window.location.href;
+  const prevMebText = (document.querySelector('#current-meb')?.textContent || '').replace(/\s+/g, ' ').trim();
+  const prevRangeText = (document.querySelector('#range-week-habbit')?.textContent || '').replace(/\s+/g, ' ').trim();
+
+  btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+  btn.click();
+
+  const changed = await waitForCondition(() => {
+    if (isPageLoading()) return false;
+
+    const currentSignature = getWeekSignature();
+    const currentDates = getDailyDatesKey();
+    const currentInfo = getCurrentWeekInfoForJump();
+    const currentMebText = (document.querySelector('#current-meb')?.textContent || '').replace(/\s+/g, ' ').trim();
+    const currentRangeText = (document.querySelector('#range-week-habbit')?.textContent || '').replace(/\s+/g, ' ').trim();
+
+    const urlChanged = window.location.href !== prevUrl;
+    const signatureChanged = currentSignature !== prevSignature;
+    const datesChanged = Boolean(prevDates && currentDates && currentDates !== prevDates);
+    const mebChanged = Boolean(prevMebText && currentMebText && currentMebText !== prevMebText);
+    const rangeChanged = Boolean(prevRangeText && currentRangeText && currentRangeText !== prevRangeText);
+    const weekNumChanged = Boolean(
+      previousWeekNum && currentInfo && currentInfo.currentWeek !== previousWeekNum
+    );
+
+    if (!urlChanged && !signatureChanged && !datesChanged && !mebChanged && !rangeChanged && !weekNumChanged) {
+      return false;
+    }
+
+    const hasDailyDom = document.querySelectorAll('.column-daily-habit[data-date]').length > 0;
+    const hasWeeklyDom = hasWeeklyDomContent();
+    return hasDailyDom || hasWeeklyDom;
+  }, { timeout: 14000, interval: 120, observeDom: true });
+
+  if (stopProcess) {
+    return { moved: false, reason: 'stopped' };
+  }
+  if (!changed) {
+    return { moved: false, reason: 'timeout' };
+  }
+
+  await sleep(250);
+  await waitForWeekContentReady({ wantDaily: false, wantWeekly: false, timeout: 3000 });
+  return { moved: true };
+}
+
+async function jumpToTargetWeek(rawTargetWeek, { totalSteps: initialTotalSteps = null, isResume = false } = {}) {
+  if (isJumpingWeek) {
+    return { ok: false, message: 'Proses loncat minggu sedang berjalan.' };
+  }
+
+  const targetWeek = Number(rawTargetWeek);
+  const weekInfo = getCurrentWeekInfoForJump();
+  if (!weekInfo || !weekInfo.currentWeek) {
+    await clearJumpWeekState();
+    const msg = 'Tidak dapat mendeteksi minggu aktif saat ini dari halaman.';
+    sendJumpWeekMessage({ action: 'jump_week_done', ok: false, message: msg });
+    return { ok: false, message: msg };
+  }
+
+  const { currentWeek, totalWeeks } = weekInfo;
+  const maxAllowed = totalWeeks || MAX_WEEKS_LIMIT;
+
+  if (!Number.isInteger(targetWeek) || targetWeek < 1 || targetWeek > maxAllowed) {
+    await clearJumpWeekState();
+    const msg = `Minggu tujuan harus antara 1 dan ${maxAllowed}.`;
+    sendJumpWeekMessage({ action: 'jump_week_done', ok: false, message: msg, currentWeek, totalWeeks });
+    return { ok: false, message: msg };
+  }
+
+  if (targetWeek === currentWeek) {
+    await clearJumpWeekState();
+    const msg = isResume
+      ? `Berhasil pindah ke minggu ${targetWeek}.`
+      : `Sudah berada di minggu ${targetWeek}.`;
+    sendJumpWeekMessage({ action: 'jump_week_done', ok: true, message: msg, currentWeek, totalWeeks });
+    return { ok: true, message: msg };
+  }
+
+  const directUrl = tryBuildDirectWeekUrl(targetWeek);
+  if (directUrl) {
+    await clearJumpWeekState();
+    sendJumpWeekMessage({
+      action: 'jump_week_progress',
+      message: `Membuka minggu ${targetWeek} via URL...`,
+      currentWeek,
+      totalWeeks
+    });
+    window.location.href = directUrl;
+    return { ok: true, message: `Navigasi langsung ke minggu ${targetWeek}.` };
+  }
+
+  const totalSteps = Number.isInteger(initialTotalSteps) && initialTotalSteps > 0
+    ? initialTotalSteps
+    : Math.abs(targetWeek - currentWeek);
+  const maxIterations = Math.max(totalSteps + 2, MAX_WEEKS_LIMIT);
+
+  isJumpingWeek = true;
+  stopProcess = false;
+
+  try {
+    let latestInfo = weekInfo;
+    let iterations = 0;
+
+    while (latestInfo && latestInfo.currentWeek !== targetWeek && iterations < maxIterations) {
+      iterations++;
+      const remaining = Math.abs(targetWeek - latestInfo.currentWeek);
+      const direction = targetWeek > latestInfo.currentWeek ? 'next' : 'prev';
+      const stepDisplay = Math.min(totalSteps, Math.max(1, totalSteps - remaining + 1));
+
+      if (stopProcess) {
+        await clearJumpWeekState();
+        const msg = `Proses loncat dihentikan pada langkah ${stepDisplay - 1}/${totalSteps}.`;
+        sendJumpWeekMessage({
+          action: 'jump_week_done',
+          ok: false,
+          message: msg,
+          currentWeek: latestInfo.currentWeek,
+          totalWeeks: latestInfo.totalWeeks || totalWeeks
+        });
+        return { ok: false, message: msg };
+      }
+
+      sendJumpWeekMessage({
+        action: 'jump_week_progress',
+        message: `Menuju minggu ${targetWeek}... (${stepDisplay}/${totalSteps})`,
+        currentWeek: latestInfo.currentWeek,
+        totalWeeks: latestInfo.totalWeeks || totalWeeks
+      });
+
+      // Simpan state sebelum klik untuk berjaga-jaga jika klik memicu full page reload
+      await saveJumpWeekState({
+        active: true,
+        targetWeek,
+        totalSteps,
+        updatedAt: Date.now()
+      });
+
+      const stepResult = await stepJumpOneWeek(direction, latestInfo.currentWeek);
+      if (!stepResult.moved) {
+        await clearJumpWeekState();
+        const dirLabel = direction === 'prev' ? 'minggu sebelumnya' : 'minggu selanjutnya';
+        let reasonMsg = `Gagal berpindah ke ${dirLabel} pada langkah ${stepDisplay}/${totalSteps}.`;
+        if (stepResult.reason === 'button_not_found') {
+          reasonMsg = `Tombol ${dirLabel} tidak ditemukan pada langkah ${stepDisplay}/${totalSteps}.`;
+        } else if (stepResult.reason === 'button_disabled') {
+          reasonMsg = `Tombol ${dirLabel} nonaktif sebelum mencapai minggu ${targetWeek} (${stepDisplay}/${totalSteps}).`;
+        } else if (stepResult.reason === 'timeout') {
+          reasonMsg = `Halaman tidak merespons (timeout) pada langkah ${stepDisplay}/${totalSteps}.`;
+        }
+
+        latestInfo = getCurrentWeekInfoForJump() || latestInfo;
+        sendJumpWeekMessage({
+          action: 'jump_week_done',
+          ok: false,
+          message: reasonMsg,
+          currentWeek: latestInfo?.currentWeek || null,
+          totalWeeks: latestInfo?.totalWeeks || totalWeeks
+        });
+        return { ok: false, message: reasonMsg };
+      }
+
+      latestInfo = getCurrentWeekInfoForJump() || latestInfo;
+    }
+
+    await clearJumpWeekState();
+    const finalInfo = getCurrentWeekInfoForJump() || latestInfo;
+    const reached = finalInfo && finalInfo.currentWeek === targetWeek;
+    const doneMsg = reached
+      ? `Berhasil pindah ke minggu ${finalInfo.currentWeek}.`
+      : `Berhenti di minggu ${finalInfo?.currentWeek || '?'} sebelum mencapai minggu ${targetWeek}.`;
+    sendJumpWeekMessage({
+      action: 'jump_week_done',
+      ok: Boolean(reached),
+      message: doneMsg,
+      currentWeek: finalInfo?.currentWeek || null,
+      totalWeeks: finalInfo?.totalWeeks || totalWeeks
+    });
+    return { ok: Boolean(reached), message: doneMsg };
+  } finally {
+    isJumpingWeek = false;
+  }
+}
+
+async function resumeJumpWeekIfAny() {
+  const state = await loadJumpWeekState();
+  if (!state || !state.active) return;
+
+  const isExpired = !state.updatedAt || (Date.now() - state.updatedAt > 2 * 60 * 1000);
+  if (isExpired) {
+    await clearJumpWeekState();
+    return;
+  }
+
+  const extRes = await new Promise((resolve) => {
+    chrome.storage.local.get(['extensionActive'], (res) => resolve(res || {}));
+  });
+  if (extRes.extensionActive === false) {
+    await clearJumpWeekState();
+    return;
+  }
+
+  const ready = await waitForCondition(() => {
+    if (isPageLoading()) return false;
+    return Boolean(getCurrentWeekInfoForJump());
+  }, { timeout: 10000, interval: 150, observeDom: true });
+
+  if (!ready) {
+    await clearJumpWeekState();
+    return;
+  }
+
+  await jumpToTargetWeek(state.targetWeek, {
+    totalSteps: state.totalSteps,
+    isResume: true
+  });
+}
+
+void resumeJumpWeekIfAny();
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || !request.action) return;
+
+  if (request.action === 'get_current_week') {
+    const info = getCurrentWeekInfoForJump();
+    sendResponse(info ? { ok: true, ...info } : { ok: false });
+  } else if (request.action === 'stop_jump_week') {
+    stopProcess = true;
+    void clearJumpWeekState();
+    sendResponse({ status: 'stopping' });
+    if (!isJumpingWeek) {
+      const info = getCurrentWeekInfoForJump();
+      sendJumpWeekMessage({
+        action: 'jump_week_done',
+        ok: false,
+        message: 'Proses loncat minggu dihentikan.',
+        currentWeek: info?.currentWeek || null,
+        totalWeeks: info?.totalWeeks || null
+      });
+    }
+  } else if (request.action === 'jump_to_week') {
+    chrome.storage.local.get(['extensionActive'], (res) => {
+      if (res && res.extensionActive === false) {
+        sendResponse({ status: 'rejected', message: 'Ekstensi sedang dalam posisi OFF!' });
+        return;
+      }
+      if (isJumpingWeek) {
+        sendResponse({ status: 'rejected', message: 'Proses loncat minggu masih berjalan.' });
+        return;
+      }
+      sendResponse({ status: 'started' });
+      void jumpToTargetWeek(request.targetWeek);
+    });
+    return true;
+  }
+});
